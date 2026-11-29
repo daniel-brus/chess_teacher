@@ -656,6 +656,7 @@ class HybridBoardTrainer:
                     dataset,
                     epochs=1,
                     steps_per_epoch=n_batches,
+                    shuffle=False,
                     verbose=0,
                 )
                 completed += 1

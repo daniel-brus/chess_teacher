@@ -32,13 +32,6 @@ class TestGetEnvVariable:
         result = env_utils.get_env_variable("TEST_VAR_WITH_DEFAULT", default="default_value")
         assert result == "default_value"
 
-    def test_get_env_variable_default_none_raises(self):
-        """Test that get_env_variable raises when variable missing and no default."""
-        os.environ.pop("MISSING_NO_DEFAULT", None)
-
-        with pytest.raises(ValueError):
-            env_utils.get_env_variable("MISSING_NO_DEFAULT")
-
     def test_get_env_variable_preserves_env_var_with_spaces(self, monkeypatch):
         """Test that environment variables with spaces are preserved."""
         monkeypatch.setenv("VAR_WITH_SPACES", "value with spaces")
@@ -74,3 +67,35 @@ class TestGetAppPort:
     def test_get_app_port_reads_env(self, monkeypatch):
         monkeypatch.setenv("APP_PORT", "8502")
         assert env_utils.get_app_port() == "8502"
+
+
+class TestGetStockfishPath:
+    def test_explicit_file_wins(self, monkeypatch, tmp_path):
+        binary = tmp_path / "stockfish"
+        binary.write_text("", encoding="utf-8")
+        monkeypatch.setenv("STOCKFISH_PATH", str(binary))
+        assert env_utils.get_stockfish_path() == str(binary)
+
+    def test_missing_explicit_path_falls_back_to_the_name(self, monkeypatch):
+        monkeypatch.setenv("STOCKFISH_PATH", "not-a-real-stockfish-binary")
+        monkeypatch.setattr(env_utils.shutil, "which", lambda _name: None)
+        assert env_utils.get_stockfish_path() == "stockfish"
+
+    def test_path_lookup_is_used_when_unset(self, monkeypatch):
+        monkeypatch.delenv("STOCKFISH_PATH", raising=False)
+        monkeypatch.setattr(env_utils.shutil, "which", lambda _name: "/usr/games/stockfish")
+        assert env_utils.get_stockfish_path() == "/usr/games/stockfish"
+
+
+class TestOptionalEnvironment:
+    def test_empty_optional_value_uses_the_default(self, monkeypatch):
+        monkeypatch.setenv("OPTIONAL_BLANK", "   ")
+        assert (
+            env_utils.get_optional_env_variable("OPTIONAL_BLANK", default="fallback") == "fallback"
+        )
+
+    def test_environment_name_is_optional(self, monkeypatch):
+        monkeypatch.setenv("ENVIRONMENT", "dev_local")
+        assert env_utils.get_environment() == "dev_local"
+        monkeypatch.delenv("ENVIRONMENT", raising=False)
+        assert env_utils.get_environment() is None

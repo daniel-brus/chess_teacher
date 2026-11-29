@@ -43,7 +43,7 @@ def chess_com_opening_slug_from_eco_url(eco_url: str | None) -> str | None:
     """Extract a Chess.com openings slug from an ECOUrl value."""
     if not eco_url or _CHESS_COM_OPENINGS_PATH not in eco_url:
         return None
-    slug = eco_url.rstrip("/").split(_CHESS_COM_OPENINGS_PATH, maxsplit=1)[-1]
+    slug = eco_url.split(_CHESS_COM_OPENINGS_PATH, maxsplit=1)[-1].strip("/")
     return slug or None
 
 

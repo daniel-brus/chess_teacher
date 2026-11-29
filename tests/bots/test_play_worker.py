@@ -80,6 +80,10 @@ def test_parent_watch_stays_alive_when_pid_1_is_the_parent(
     assert killed == []
 
 
+@pytest.mark.skipif(
+    not hasattr(signal, "SIGKILL"),
+    reason="Windows has no SIGKILL; the watcher crashes if a parent exits there.",
+)
 def test_parent_watch_sigkills_when_reparented(monkeypatch: pytest.MonkeyPatch) -> None:
     ppid = {"value": 40}
     killed: list[int] = []
