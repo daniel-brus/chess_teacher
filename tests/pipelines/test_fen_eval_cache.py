@@ -223,6 +223,39 @@ def test_evaluate_many_groups_same_epd() -> None:
     assert calls == [_START]
 
 
+def test_evaluate_reuses_supplied_engine() -> None:
+    calls: list[str] = []
+
+    class _Engine:
+        depth = 12
+
+        def evaluate_white_pov_pawns(self, fen: str) -> float:
+            calls.append(f"scalar:{fen}")
+            return 0.4
+
+        def evaluate_all_legal_moves_white_pov(
+            self,
+            fen: str,
+            *,
+            num_nodes: int | None = None,
+        ) -> dict[str, float]:
+            del fen
+            calls.append(f"cand:{num_nodes}")
+            return {"e2e4": 0.2}
+
+    service = PositionEvalService(store=MemoryEvalStore(), max_ply=32, n_workers=4)
+    result = service.evaluate(
+        _START,
+        ply=2,
+        eval_depth=12,
+        candidate_nodes=1000,
+        engine=_Engine(),  # type: ignore[arg-type]
+    )
+    assert result.eval_white_pov == pytest.approx(0.4)
+    assert result.candidate_evals["e2e4"] == pytest.approx(0.2)
+    assert calls == [f"scalar:{_START}", "cand:1000"]
+
+
 def test_production_eval_call_sites_go_through_the_service() -> None:
     allowed = {
         "pipelines/fen_eval_cache/service.py",

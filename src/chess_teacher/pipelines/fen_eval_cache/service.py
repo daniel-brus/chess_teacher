@@ -112,22 +112,32 @@ class PositionEvalService:
         *,
         eval_depth: int = DEFAULT_EVAL_DEPTH,
         candidate_nodes: int = DEFAULT_CANDIDATE_NODES,
+        engine: StockfishEngine | None = None,
     ) -> PositionEval:
         """Pass a FEN (or EPD); we strip clocks to the EPD key.
 
         ``ply=None`` still computes, but does not insert (same as ply > cap).
         Depth / nodes default to the pipeline budget.
+
+        Pass an already-open ``engine`` to compute a miss on that process.
+        It is used only when its depth matches the request, and it is not closed.
         """
-        results = self.evaluate_many([
-            FenEvalRequest(fen, ply=ply, eval_depth=eval_depth, candidate_nodes=candidate_nodes)
-        ])
+        results = self.evaluate_many(
+            [FenEvalRequest(fen, ply=ply, eval_depth=eval_depth, candidate_nodes=candidate_nodes)],
+            engine=engine,
+        )
         epd = position_key(fen)
         result = results.get(epd)
         if result is None:
             raise ValueError(f"No evaluation for FEN: {fen!r}")
         return result
 
-    def evaluate_many(self, requests: Sequence[FenEvalRequest]) -> dict[str, PositionEval]:
+    def evaluate_many(
+        self,
+        requests: Sequence[FenEvalRequest],
+        *,
+        engine: StockfishEngine | None = None,
+    ) -> dict[str, PositionEval]:
         grouped = _group_requests(requests)
         if not grouped:
             return {}
@@ -181,7 +191,7 @@ class PositionEvalService:
                 except Exception:
                     logger.warning("Position eval cache touch failed", exc_info=True)
 
-        computed = self._compute_jobs(to_compute)
+        computed = self._compute_jobs(to_compute, engine=engine)
         writes: list[StoredEval] = []
         for job in to_compute:
             computed_result = computed.get(job.epd)
@@ -217,28 +227,50 @@ class PositionEvalService:
             self._store = None
         return self._store
 
-    def _compute_jobs(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
+    def _compute_jobs(
+        self,
+        jobs: list[_ComputeJob],
+        *,
+        engine: StockfishEngine | None = None,
+    ) -> dict[str, PositionEval]:
         if not jobs:
             return {}
-        if self.n_workers > 1 and len(jobs) >= 2 and self._compute_scalar is None:
+        if (
+            engine is None
+            and self.n_workers > 1
+            and len(jobs) >= 2
+            and self._compute_scalar is None
+        ):
             return self._compute_jobs_parallel(jobs)
-        return self._compute_jobs_serial(jobs)
+        return self._compute_jobs_serial(jobs, engine=engine)
 
-    def _compute_jobs_serial(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
-        out: dict[str, PositionEval] = {}
+    def _compute_jobs_serial(
+        self,
+        jobs: list[_ComputeJob],
+        *,
+        engine: StockfishEngine | None = None,
+    ) -> dict[str, PositionEval]:
         if self._compute_scalar is not None or self._compute_candidates is not None:
+            out: dict[str, PositionEval] = {}
             for job in jobs:
                 result = self._compute_one_injected(job)
                 if result is not None:
                     out[job.epd] = result
             return out
 
-        with StockfishEngine(depth=_max_depth(jobs), path=self.stockfish_path) as engine:
+        def run(active: StockfishEngine) -> dict[str, PositionEval]:
+            computed: dict[str, PositionEval] = {}
             for job in jobs:
-                result = _compute_with_engine(engine, job)
+                result = _compute_with_engine(active, job)
                 if result is not None:
-                    out[job.epd] = result
-        return out
+                    computed[job.epd] = result
+            return computed
+
+        if engine is not None and all(job.eval_depth == engine.depth for job in jobs):
+            return run(engine)
+
+        with StockfishEngine(depth=_max_depth(jobs), path=self.stockfish_path) as owned:
+            return run(owned)
 
     def _compute_jobs_parallel(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
         chunks = _split_jobs(jobs, self.n_workers)

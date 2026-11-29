@@ -1,3 +1,7 @@
+from chess_teacher.bots.strength_catchup import (
+    PLATFORM_STRENGTH_LIMIT,
+    run_strength_catchup,
+)
 from chess_teacher.maintenance.pipeline_steps import (
     AggregateExceptionHourlyStep,
     AggregateLogLevelHourlyStep,
@@ -112,4 +116,5 @@ def run_nightly_maintenance(
     """Nightly job: maintenance, then one or more baseline train-and-promote rounds."""
     maintenance = run_maintenance()
     training = run_nightly_baseline_rounds(baseline_rounds)
+    run_strength_catchup(user_id=None, limit=PLATFORM_STRENGTH_LIMIT)
     return maintenance, training
