@@ -52,6 +52,7 @@ from streamlit_utils.play_loading import (
     list_baseline_presets_with_feedback,
     list_personal_play_presets_with_feedback,
 )
+from streamlit_utils.play_scoreboard import render_side_scoreboard, scoreboard_css
 from streamlit_utils.play_session import load_play_session_for_user, save_play_session_for_user
 
 configure_page("Play")
@@ -498,6 +499,29 @@ def _render_board(state: PlayGameState):
     )
 
 
+def _render_board_with_scoreboard(
+    state: PlayGameState,
+    *,
+    opponent_label: str,
+):
+    """Opponent strip above the board, user strip below (matches board orientation)."""
+    opponent_color = not state.user_color
+    render_side_scoreboard(
+        state.board,
+        color=opponent_color,
+        label=opponent_label,
+        key="play_scoreboard_top",
+    )
+    board_event = _render_board(state)
+    render_side_scoreboard(
+        state.board,
+        color=state.user_color,
+        label="You",
+        key="play_scoreboard_bottom",
+    )
+    return board_event
+
+
 def _render_outcome_banner(status: str | None) -> None:
     """Top slot: win / loss / draw / resignation only (fixed height)."""
     with st.container(key="play_board_status"):
@@ -568,7 +592,7 @@ def _render_active_game(state: PlayGameState) -> None:
 
     status = game_status_message(state)
     neural = _is_neural_game(state)
-    ingest_css(_PLAY_STATUS_CSS)
+    ingest_css(_PLAY_STATUS_CSS + scoreboard_css())
 
     _render_outcome_banner(status)
 
@@ -585,7 +609,7 @@ def _render_active_game(state: PlayGameState) -> None:
         board_col, panel_col = st.columns([2.0, 1.0], gap="medium", vertical_alignment="top")
         with board_col:
             with st.container(key="play_board_col"):
-                board_event = _render_board(state)
+                board_event = _render_board_with_scoreboard(state, opponent_label=label)
         with panel_col:
             _render_match_caption(state, label=label, description=description)
             render_bot_candidates_panel(
@@ -595,7 +619,7 @@ def _render_active_game(state: PlayGameState) -> None:
                 panel_visible=_candidates_panel_visible(),
             )
     else:
-        board_event = _render_board(state)
+        board_event = _render_board_with_scoreboard(state, opponent_label=label)
 
     _render_bottom_bar(
         thinking=thinking,
