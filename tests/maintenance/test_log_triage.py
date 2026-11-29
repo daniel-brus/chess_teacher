@@ -7,6 +7,11 @@ import json
 import pytest
 
 from chess_teacher.maintenance.log_triage.decide import DecisionInput, decide
+from chess_teacher.maintenance.log_triage.ensure_issue import (
+    list_open_agent_issues,
+    parse_fingerprint,
+    relevance_against_signatures,
+)
 from chess_teacher.maintenance.log_triage.eval_ids import make_eval_id
 from chess_teacher.maintenance.log_triage.grace import is_grace_blocked, make_grace_entry
 from chess_teacher.maintenance.log_triage.redact import redact_snippet
@@ -149,3 +154,77 @@ def test_state_roundtrip_json() -> None:
     raw = json.dumps(doc)
     loaded = json.loads(raw)
     validate_source_state(loaded)
+
+
+def test_parse_fingerprint_from_comment_and_markdown() -> None:
+    assert parse_fingerprint("<!-- agent-fingerprint: v1|s3|abc -->") == "v1|s3|abc"
+    assert parse_fingerprint("**Fingerprint:** `v1|gha|job|step`") == "v1|gha|job|step"
+    assert parse_fingerprint("no fingerprint") is None
+
+
+def test_relevance_against_signatures_buckets() -> None:
+    issues = [
+        {
+            "number": 10,
+            "title": "hot",
+            "url": "https://x/10",
+            "labels": ["from-logs"],
+            "body": "<!-- agent-fingerprint: v1|s3|hot -->",
+        },
+        {
+            "number": 11,
+            "title": "quiet",
+            "url": "https://x/11",
+            "labels": ["from-ci"],
+            "body": "**Fingerprint:** `v1|gha|quiet`",
+        },
+        {
+            "number": 12,
+            "title": "skip",
+            "url": "https://x/12",
+            "labels": ["from-vps"],
+            "body": "missing",
+        },
+    ]
+    buckets = relevance_against_signatures(issues, {"v1|s3|hot"})
+    assert [x["number"] for x in buckets["still_hot"]] == [10]
+    assert [x["number"] for x in buckets["quiet"]] == [11]
+    assert [x["number"] for x in buckets["skipped"]] == [12]
+
+
+def test_list_open_agent_issues_dedupes_label_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    payloads = {
+        "from-logs": [
+            {
+                "number": 42,
+                "title": "Issue",
+                "state": "OPEN",
+                "url": "https://x/42",
+                "labels": [{"name": "from-logs"}],
+                "body": "<!-- agent-fingerprint: v1|s3|a -->",
+            }
+        ],
+        "from-ci": [
+            {
+                "number": 42,
+                "title": "Issue",
+                "state": "OPEN",
+                "url": "https://x/42",
+                "labels": [{"name": "from-ci"}],
+                "body": "",
+            }
+        ],
+        "from-vps": [],
+    }
+
+    def _fake_gh(args: list[str]) -> tuple[int, str, str]:
+        label = args[args.index("--label") + 1]
+        return 0, json.dumps(payloads[label]), ""
+
+    monkeypatch.setattr("chess_teacher.maintenance.log_triage.ensure_issue._gh", _fake_gh)
+    result = list_open_agent_issues()
+    assert result["ok"] is True
+    issues = result["issues"]
+    assert len(issues) == 1
+    assert issues[0]["number"] == 42
+    assert set(issues[0]["labels"]) == {"from-logs", "from-ci"}

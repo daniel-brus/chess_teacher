@@ -10,6 +10,7 @@ CONFIG_KEY = f"{TRIAGE_PREFIX}/config/settings.json"
 GLOBAL_KNOWN_KEY = f"{STATE_PREFIX}/known_issues_global.json"
 
 SOURCES = frozenset({"s3", "vps", "gha"})
+AGENT_SOURCE_LABELS = ("from-logs", "from-ci", "from-vps")
 KNOWN_ISSUE_STATUSES = frozenset({
     "open",
     "in_progress",
