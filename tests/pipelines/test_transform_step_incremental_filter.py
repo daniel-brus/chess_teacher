@@ -157,7 +157,7 @@ def test_transform_step_skips_save_when_incremental_filter_removes_all_rows(
 def test_transform_step_load_records_applies_incremental_anti_join() -> None:
     db_client = MagicMock()
     db_client.table_exists.return_value = True
-    db_client.read.return_value = pl.DataFrame()
+    db_client.engine.execute_parameterized_query.return_value = []
 
     step = TransformStep(
         name="TestRawGamesToGames",
@@ -170,11 +170,16 @@ def test_transform_step_load_records_applies_incremental_anti_join() -> None:
     step._incremental_filter.set_scope_where("\"account_id\" = 'acct-1'")
     step._load_records(db_client, PipelineContext(account_id=_ACCOUNT_ID))
 
-    where = db_client.read.call_args.kwargs["where"]
-    assert "\"account_id\" = 'acct-1'" in where
-    assert "NOT EXISTS" in where
-    assert 'FROM "games"."games" AS _inc_tgt' in where
-    assert '_inc_tgt."game_id" = "games"."raw_games"."game_id"' in where
+    db_client.read.assert_not_called()
+    sql = db_client.engine.execute_parameterized_query.call_args[0][0]
+    assert "LEFT JOIN" in sql
+    assert 'FROM "games"."raw_games" AS _inc_src' in sql
+    assert 'LEFT JOIN "games"."games" AS _inc_tgt' in sql
+    assert '_inc_tgt."game_id" = _inc_src."game_id"' in sql
+    assert '_inc_tgt."game_id" IS NULL' in sql
+    assert "_inc_src.\"account_id\" = 'acct-1'" in sql
+    assert "_inc_tgt.\"account_id\" = 'acct-1'" in sql
+    assert "NOT EXISTS" not in sql
 
 
 def test_transform_step_load_records_skips_anti_join_when_on_none() -> None:
@@ -194,4 +199,5 @@ def test_transform_step_load_records_skips_anti_join_when_on_none() -> None:
 
     where = db_client.read.call_args.kwargs["where"]
     assert where == "\"account_id\" = 'acct-1'"
-    assert "NOT EXISTS" not in where
+    assert "LEFT JOIN" not in where
+    db_client.engine.execute_parameterized_query.assert_not_called()

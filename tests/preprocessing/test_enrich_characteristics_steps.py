@@ -167,12 +167,13 @@ def test_cheap_load_runs_anti_join_when_moves_ahead() -> None:
     db_client = MagicMock()
     db_client.table_exists.return_value = True
     db_client.get_row_count.side_effect = [5, 3]
-    db_client.read.return_value = __import__("polars").DataFrame({
-        column: [] for column in EnrichCheapMoveCharacteristicsStep._SOURCE_COLUMNS
-    })
+    db_client.engine.execute_parameterized_query.return_value = []
     context = PipelineContext(user_id="u1", account_id="acct-1")
     step._load_records(db_client, context)
-    db_client.read.assert_called_once()
+    db_client.read.assert_not_called()
+    sql = db_client.engine.execute_parameterized_query.call_args[0][0]
+    assert "LEFT JOIN" in sql
+    assert '_inc_tgt."move_id" IS NULL' in sql
 
 
 def test_expensive_step_save_path_uses_upsert() -> None:
