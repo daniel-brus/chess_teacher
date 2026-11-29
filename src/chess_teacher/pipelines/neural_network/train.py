@@ -1087,6 +1087,7 @@ class BaselineTrainer:
                 dataset,
                 epochs=self.epochs,
                 steps_per_epoch=n_batches,
+                shuffle=False,
                 verbose=0,
                 callbacks=[_EpochInfoCallback()],
             )

@@ -115,6 +115,18 @@ def run_forced_weight_ab(
     parent_off: str | Path | None = None,
     parent_on: str | Path | None = None,
 ) -> int:
+    seed_off = Path(parent_off) if parent_off else None
+    seed_on = Path(parent_on) if parent_on else None
+    if seed_off is not None and not seed_off.is_file():
+        logger.error("parent-off missing: %s", seed_off)
+        return 1
+    if seed_on is not None and not seed_on.is_file():
+        logger.error("parent-on missing: %s", seed_on)
+        return 1
+    if (seed_off is None) ^ (seed_on is None):
+        logger.error("Provide both --parent-off and --parent-on, or neither")
+        return 1
+
     db = get_db_client()
     store = TrainingDataStore(db)
     registry = get_split_registry(db, split_version=split_version)
@@ -161,17 +173,6 @@ def run_forced_weight_ab(
     start_round = max(1, int(start_round))
     end_round = start_round + max_rounds - 1
     curve: list[tuple[int, str, int, EvalMetrics, EvalMetrics]] = []
-    seed_off = Path(parent_off) if parent_off else None
-    seed_on = Path(parent_on) if parent_on else None
-    if seed_off is not None and not seed_off.is_file():
-        logger.error("parent-off missing: %s", seed_off)
-        return 1
-    if seed_on is not None and not seed_on.is_file():
-        logger.error("parent-on missing: %s", seed_on)
-        return 1
-    if (seed_off is None) ^ (seed_on is None):
-        logger.error("Provide both --parent-off and --parent-on, or neither")
-        return 1
 
     with out_ctx as root:
         root_path = Path(root)
@@ -280,8 +281,7 @@ def run_forced_weight_ab(
                 return 2
 
     print(
-        f"\n=== forced-weight A/B curve encoder={encoder} "
-        f"(change family = forced scale only) ==="
+        f"\n=== forced-weight A/B curve encoder={encoder} (change family = forced scale only) ==="
     )
     for r_i, last_id, n_train, m_off, m_on in curve:
         print(f"round={r_i} last_game_id={last_id} train_n={n_train}")

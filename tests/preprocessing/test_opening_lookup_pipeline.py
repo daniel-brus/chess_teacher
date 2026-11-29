@@ -74,6 +74,10 @@ def test_pipeline_runs_both_steps(monkeypatch: pytest.MonkeyPatch) -> None:
         return MagicMock()
 
     monkeypatch.setattr(
+        "chess_teacher.utils.pipeline_utils.pipeline_base.get_db_client",
+        lambda: MagicMock(),
+    )
+    monkeypatch.setattr(
         "chess_teacher.pipelines.preprocessing.opening_lookup_pipeline.Pipeline.run",
         run,
     )
