@@ -8,6 +8,8 @@ A failed match is logged and does not fail training or promotion.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from datetime import datetime
+from typing import Protocol
 
 from chess_teacher.bots.strength_steps import (
     StrengthRequest,
@@ -24,6 +26,20 @@ from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.pipeline_utils.pipeline_helpers import PipelineResult
 
 logger = get_logger()
+
+
+class _PlayableModel(Protocol):
+    @property
+    def version(self) -> str: ...
+
+    @property
+    def trained_at(self) -> datetime: ...
+
+    @property
+    def model_uri(self) -> str | None: ...
+
+    def looks_like_candidate_style(self) -> bool: ...
+
 
 # One model is about fifteen minutes. Three fits the nightly platform job.
 # User jobs share a small machine, so each user run scores fewer.
@@ -131,17 +147,23 @@ def _unscored_specs(
 ) -> list[str]:
     scored = {row.bot_id for row in StrengthRating.fetch_all_from_db(db_client)}
     if user_id is None:
-        models = BaselineModel.fetch_all_ordered(db_client)
-        return select_baseline_targets(models, scored, limit=limit)
-    models = PersonalModel.rows_for_user(db_client, user_id)
-    return select_personal_targets(models, scored, limit=limit)
+        return select_baseline_targets(
+            BaselineModel.fetch_all_ordered(db_client),
+            scored,
+            limit=limit,
+        )
+    return select_personal_targets(
+        PersonalModel.rows_for_user(db_client, user_id),
+        scored,
+        limit=limit,
+    )
 
 
-def _select_targets(
-    models: Sequence[BaselineModel] | Sequence[PersonalModel],
+def _select_targets[ModelT: _PlayableModel](
+    models: Sequence[ModelT],
     scored_bot_ids: set[str],
     *,
-    spec_for: Callable[[BaselineModel | PersonalModel], str],
+    spec_for: Callable[[ModelT], str],
     limit: int,
 ) -> list[str]:
     if limit < 1:

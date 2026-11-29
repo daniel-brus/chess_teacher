@@ -67,15 +67,15 @@ def open_subject(spec: str, db_client: DatabaseClient, *, seed: int) -> ChessBot
             f"{generate_ident_is_literal('user_id', user_id)} AND "
             f"{generate_ident_is_literal('version', version)}"
         )
-        rows = PersonalModel.fetch_all_from_db(db_client, where=where, limit=1)
-        row = rows[0] if rows else None
-        if row is None or not row.model_uri:
+        personal_rows = PersonalModel.fetch_all_from_db(db_client, where=where, limit=1)
+        personal = personal_rows[0] if personal_rows else None
+        if personal is None or not personal.model_uri:
             raise ValueError(f"No weights for {spec}.")
         from chess_teacher.bots.neural_baseline_bot import NeuralBaselineBot
 
         return NeuralBaselineBot(
-            model_uri=row.model_uri,
-            version=row.version,
+            model_uri=personal.model_uri,
+            version=personal.version,
             display_name=f"Personal {version}",
         )
     raise ValueError(
