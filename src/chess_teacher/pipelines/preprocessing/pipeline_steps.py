@@ -172,7 +172,7 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
         *,
         after_key: str | None = None,
     ) -> pl.DataFrame:
-        """Skip the NOT EXISTS anti-join when account move/mc counts already match."""
+        """Skip the LEFT JOIN anti-join when account move/mc counts already match."""
         empty = pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
         if self.on is not None and after_key is None and context.account_id is not None:
             moves_meta = Move.get_metadata()
