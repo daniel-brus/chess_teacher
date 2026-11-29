@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from typing import Any
+
+from chess_teacher.maintenance.log_triage.constants import AGENT_SOURCE_LABELS
+
+_FINGERPRINT_PATTERNS = (
+    re.compile(r"agent-fingerprint:\s*([^\s>]+)", re.IGNORECASE),
+    re.compile(r"\*\*Fingerprint:\*\*\s*`([^`]+)`", re.IGNORECASE),
+)
 
 
 def _gh(args: list[str]) -> tuple[int, str, str]:
@@ -62,6 +70,94 @@ def find_issues_by_signature(
         if signature in body:
             matched.append(issue)
     return {"ok": True, "issues": matched, "marker": marker, "queries": queries}
+
+
+def parse_fingerprint(body: str) -> str | None:
+    """Extract triage fingerprint from issue body markup."""
+    if not body:
+        return None
+    for pattern in _FINGERPRINT_PATTERNS:
+        match = pattern.search(body)
+        if match:
+            return match.group(1).strip()
+    return None
+
+
+def list_open_agent_issues() -> dict[str, Any]:
+    """List open agent-sourced issues (from-logs/from-ci/from-vps), de-duped."""
+    deduped: dict[int, dict[str, Any]] = {}
+    for label in AGENT_SOURCE_LABELS:
+        code, out, err = _gh([
+            "issue",
+            "list",
+            "--state",
+            "open",
+            "--label",
+            label,
+            "--json",
+            "number,title,state,url,labels,body",
+            "--limit",
+            "200",
+        ])
+        if code != 0:
+            return {"ok": False, "error": err.strip() or out.strip(), "issues": []}
+        try:
+            issues = json.loads(out) if out.strip() else []
+        except json.JSONDecodeError:
+            return {"ok": False, "error": "invalid gh json", "raw": out, "issues": []}
+        for issue in issues:
+            number = issue.get("number")
+            if not isinstance(number, int):
+                continue
+            labels = [
+                str(x.get("name")) for x in (issue.get("labels") or []) if isinstance(x, dict)
+            ]
+            existing = deduped.get(number)
+            if existing is None:
+                deduped[number] = {
+                    "number": number,
+                    "title": str(issue.get("title") or ""),
+                    "state": str(issue.get("state") or ""),
+                    "url": str(issue.get("url") or ""),
+                    "labels": sorted({name for name in labels if name}),
+                    "body": str(issue.get("body") or ""),
+                }
+                continue
+            merged = set(existing.get("labels") or [])
+            merged.update(name for name in labels if name)
+            existing["labels"] = sorted(merged)
+            if not existing.get("body"):
+                existing["body"] = str(issue.get("body") or "")
+    ordered = sorted(deduped.values(), key=lambda x: int(x.get("number", 0)))
+    return {"ok": True, "issues": ordered}
+
+
+def relevance_against_signatures(
+    issues: list[dict[str, Any]],
+    signatures: set[str],
+) -> dict[str, list[dict[str, Any]]]:
+    """Partition issues into still_hot / quiet / skipped by fingerprint match."""
+    still_hot: list[dict[str, Any]] = []
+    quiet: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    for issue in issues:
+        body = str(issue.get("body") or "")
+        signature = parse_fingerprint(body)
+        row = {
+            "number": issue.get("number"),
+            "title": issue.get("title"),
+            "url": issue.get("url"),
+            "labels": issue.get("labels") or [],
+            "signature": signature,
+        }
+        if not signature:
+            skipped.append({**row, "reason": "missing_fingerprint"})
+            continue
+        if signature in signatures:
+            still_hot.append(row)
+        else:
+            quiet.append(row)
+    return {"still_hot": still_hot, "quiet": quiet, "skipped": skipped}
 
 
 def _lookback_date(days: int) -> str:

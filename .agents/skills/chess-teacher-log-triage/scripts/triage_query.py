@@ -20,6 +20,8 @@ from chess_teacher.maintenance.log_triage.ensure_issue import (
     build_issue_body,
     ensure_issue,
     find_issues_by_signature,
+    list_open_agent_issues,
+    relevance_against_signatures,
 )
 from chess_teacher.maintenance.log_triage.eval_ids import make_eval_id
 from chess_teacher.maintenance.log_triage.grace import is_grace_blocked, make_grace_entry
@@ -325,6 +327,39 @@ def cmd_ensure_issue(args: argparse.Namespace) -> dict[str, Any]:
     return result
 
 
+def _load_signatures(args: argparse.Namespace) -> set[str]:
+    values: list[Any] = []
+    if args.signatures:
+        parsed = _parse_json_arg(args.signatures)
+        if isinstance(parsed, list):
+            values.extend(parsed)
+    if args.signatures_file:
+        with open(args.signatures_file, encoding="utf-8") as fh:
+            parsed = json.load(fh)
+        if isinstance(parsed, list):
+            values.extend(parsed)
+    return {str(x).strip() for x in values if str(x).strip()}
+
+
+def cmd_list_open_issues(_: argparse.Namespace) -> dict[str, Any]:
+    return list_open_agent_issues()
+
+
+def cmd_relevance_check(args: argparse.Namespace) -> dict[str, Any]:
+    listed = list_open_agent_issues()
+    if not listed.get("ok"):
+        return listed
+    signatures = _load_signatures(args)
+    buckets = relevance_against_signatures(listed.get("issues") or [], signatures)
+    return {
+        "ok": True,
+        "signature_count": len(signatures),
+        "quiet": buckets["quiet"],
+        "still_hot": buckets["still_hot"],
+        "skipped": buckets["skipped"],
+    }
+
+
 def cmd_settings(_: argparse.Namespace) -> dict[str, Any]:
     return {"ok": True, "settings": load_settings().__dict__}
 
@@ -448,6 +483,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--upsert-global", action="store_true")
     p.set_defaults(func=cmd_ensure_issue)
+
+    p = sub.add_parser("list-open-issues", help="List open agent-sourced issues")
+    p.set_defaults(func=cmd_list_open_issues)
+
+    p = sub.add_parser("relevance-check", help="Compare open issue fingerprints to signature set")
+    p.add_argument("--signatures", help="JSON list of signatures")
+    p.add_argument("--signatures-file", help="Path to JSON list of signatures")
+    p.set_defaults(func=cmd_relevance_check)
 
     return parser
 
