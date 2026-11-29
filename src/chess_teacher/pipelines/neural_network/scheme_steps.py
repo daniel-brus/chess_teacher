@@ -35,11 +35,12 @@ from chess_teacher.utils.pipeline_utils.pipeline_base import (
     PipelineContext,
     PipelineStep,
 )
-from chess_teacher.utils.pipeline_utils.step_process import StepProcess
+from chess_teacher.utils.pipeline_utils.step_process import StepProcess, StepProcessError
 
 logger = get_logger()
 
 SKIP_KEY = "model_run_skip"
+_FIT_MEMORY_ERROR_MARKER = "FitMemoryError"
 
 
 def _skipped(context: PipelineContext) -> bool:
@@ -270,7 +271,8 @@ class TrainModelStep(PipelineStep):
     def __init__(self, *, process: StepProcess | None = None) -> None:
         # A fit that fails for memory is not retried in this process: the datums
         # are released while the child runs, and a second attempt would reload
-        # TensorFlow into the same tight host. The next cron loads them again.
+        # TensorFlow into the same tight host. Soft-skip instead and let the
+        # next cron load them again once the host has headroom.
         super().__init__(name="TrainModel", process=process, max_retries=0)
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
@@ -300,7 +302,19 @@ class TrainModelStep(PipelineStep):
         context.extras.pop("train_datums", None)
         del datums
         gc.collect()
-        fitted = process.receive("fit")
+        try:
+            fitted = process.receive("fit")
+        except StepProcessError as exc:
+            if _FIT_MEMORY_ERROR_MARKER not in str(exc):
+                raise
+            logger.warning(
+                "TrainModel deferred: MemAvailable was below the fit floor after the model loaded."
+            )
+            context.extras[SKIP_KEY] = True
+            context.progress_warning(
+                "Host memory dropped below the fit floor after model load; skipping this round."
+            )
+            return
         context.extras["trained_model_path"] = Path(fitted["model_path"])
         context.extras["train_metrics"] = fitted["metrics"]
         logger.info(

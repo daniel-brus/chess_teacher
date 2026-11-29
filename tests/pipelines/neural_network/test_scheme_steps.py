@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+import pytest
+
 from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
 from chess_teacher.pipelines.neural_network.models import (
     PROCESSED_FLAG_BASELINE,
@@ -37,6 +39,7 @@ from chess_teacher.pipelines.neural_network.training_scheme import (
     PromotionDecision,
 )
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext
+from chess_teacher.utils.pipeline_utils.step_process import StepProcessError
 
 
 def _metrics(
@@ -190,8 +193,14 @@ def test_prepare_defers_batch_until_load_step() -> None:
 class _RecordingProcess:
     """Stand-in for the child. Records one call and returns a fixed result."""
 
-    def __init__(self, result: object) -> None:
+    def __init__(
+        self,
+        result: object,
+        *,
+        receive_error: Exception | None = None,
+    ) -> None:
         self.result = result
+        self.receive_error = receive_error
         self.calls: list[tuple[str, dict[str, object]]] = []
 
     def call(self, op: str, **payload: object) -> object:
@@ -203,6 +212,8 @@ class _RecordingProcess:
 
     def receive(self, op: str) -> object:
         del op
+        if self.receive_error is not None:
+            raise self.receive_error
         return self.result
 
 
@@ -223,6 +234,41 @@ def test_train_step_fits_and_drops_the_batch() -> None:
     assert process.calls[0][1]["weights_path"] is None
     assert "train_datums" not in context.extras
     assert context.extras["trained_model_path"].name == "model.keras"
+
+
+def test_train_step_soft_skips_on_fit_memory_error() -> None:
+    context = PipelineContext()
+    context.extras["train_datums"] = ["move"]
+    context.extras[SKIP_KEY] = False
+    context.extras["parent"] = ModelHandle(
+        key="p", weights_uri=None, compatible=False, kind="chain"
+    )
+    process = _RecordingProcess(
+        None,
+        receive_error=StepProcessError(
+            "FitMemoryError: Refusing hybrid fit: MemAvailable is below 1000 MB "
+            "after the model loaded."
+        ),
+    )
+    TrainModelStep(process=process).run(MagicMock(), context)  # type: ignore[arg-type]
+    assert context.extras[SKIP_KEY] is True
+    assert "trained_model_path" not in context.extras
+    assert "train_datums" not in context.extras
+
+
+def test_train_step_rethrows_other_step_process_errors() -> None:
+    context = PipelineContext()
+    context.extras["train_datums"] = ["move"]
+    context.extras[SKIP_KEY] = False
+    context.extras["parent"] = ModelHandle(
+        key="p", weights_uri=None, compatible=False, kind="chain"
+    )
+    process = _RecordingProcess(
+        None,
+        receive_error=StepProcessError("RuntimeError: boom"),
+    )
+    with pytest.raises(StepProcessError, match="boom"):
+        TrainModelStep(process=process).run(MagicMock(), context)  # type: ignore[arg-type]
 
 
 def test_train_step_skips_when_prepare_skipped() -> None:

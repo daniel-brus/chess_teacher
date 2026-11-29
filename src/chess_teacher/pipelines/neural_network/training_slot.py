@@ -33,14 +33,18 @@ TRAINING_SLOT_POLL_SECONDS = 30.0
 
 # The wait runs after this pipeline is already resident, so MemAvailable is
 # the budget for the TensorFlow child. Loading the hybrid model drops that
-# budget by a few hundred MB. Prod fits that started with about 950 MB still
-# free were OOM-killed on the 4 GB node (Nov 2026). 1.4 GB before the child
-# starts leaves about 1 GB after the weights load.
-DEFAULT_MIN_PIPELINE_MEM_AVAILABLE_MB = 1400.0
+# budget. Prod fits that started with about 950 MB still free were OOM-killed
+# on the 4 GB node (Nov 2026). Issue #129 measured ~500 MB drop after load
+# (pre-check ~1410 MB → fit check ~900 MB), so the pre-check must leave the
+# fit floor after that drop.
+DEFAULT_MIN_FIT_MEM_AVAILABLE_MB = 1000.0
+EXPECTED_MODEL_LOAD_DROP_MB = 500.0
+DEFAULT_MIN_PIPELINE_MEM_AVAILABLE_MB = (
+    DEFAULT_MIN_FIT_MEM_AVAILABLE_MB + EXPECTED_MODEL_LOAD_DROP_MB
+)
 MIN_PIPELINE_MEM_AVAILABLE_MB_ENV = "PIPELINE_MIN_MEM_AVAILABLE_MB"
 # Checked again after the weights are in memory, before Keras allocates the
-# training step. The killed runs were under 1000 MB at that point.
-DEFAULT_MIN_FIT_MEM_AVAILABLE_MB = 1000.0
+# training step. Keep this floor at 1000 MB or higher; do not lower it.
 MIN_FIT_MEM_AVAILABLE_MB_ENV = "PIPELINE_MIN_FIT_MEM_AVAILABLE_MB"
 
 
