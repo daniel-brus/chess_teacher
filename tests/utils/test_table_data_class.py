@@ -11,6 +11,8 @@ from chess_teacher.pipelines.neural_network.models import (
     BaselineModel,
     GameSplitAssignment,
     PersonalModel,
+    StrengthGame,
+    StrengthRating,
     TrainingState,
 )
 from chess_teacher.pipelines.preprocessing.games import Game
@@ -38,6 +40,8 @@ CLASSES_TO_TEST: list[type[TableDataClass]] = [
     PersonalModel,
     TrainingState,
     GameSplitAssignment,
+    StrengthGame,
+    StrengthRating,
 ]
 
 

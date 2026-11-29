@@ -14,6 +14,7 @@ from chess_teacher.bots.presets import (
     BASELINE_TEMPERATURE_DEFAULT,
     PERSONAL_PRESET_PREFIX,
 )
+from chess_teacher.utils.chess_utils.game_end import board_is_over
 from chess_teacher.utils.db.client import DatabaseClient
 
 
@@ -56,22 +57,22 @@ def is_user_turn(state: PlayGameState) -> bool:
     return (
         not state.resigned
         and state.board.turn == state.user_color
-        and not state.board.is_game_over()
+        and not board_is_over(state.board)
     )
 
 
 def is_bot_thinking(state: PlayGameState) -> bool:
-    return state.pending_bot_move and not state.board.is_game_over() and not state.resigned
+    return state.pending_bot_move and not board_is_over(state.board) and not state.resigned
 
 
 def is_game_finished(state: PlayGameState) -> bool:
-    return state.resigned or state.board.is_game_over()
+    return state.resigned or board_is_over(state.board)
 
 
 def user_won(state: PlayGameState) -> bool:
-    if state.resigned or not state.board.is_game_over():
+    if state.resigned or not board_is_over(state.board):
         return False
-    outcome = state.board.outcome()
+    outcome = state.board.outcome(claim_draw=True)
     return outcome is not None and outcome.winner == state.user_color
 
 
@@ -162,7 +163,7 @@ def apply_legal_move(state: PlayGameState, move: chess.Move) -> PlayGameState:
         preset_key=state.preset_key,
         last_move_uci=move.uci(),
         instance_id=state.instance_id + 1,
-        pending_bot_move=not state.board.is_game_over() and state.board.turn != state.user_color,
+        pending_bot_move=not board_is_over(state.board) and state.board.turn != state.user_color,
         resigned=state.resigned,
         baseline_temperature=state.baseline_temperature,
     )
@@ -173,7 +174,7 @@ def apply_uci_move(state: PlayGameState, uci: str) -> PlayGameState:
 
 
 def apply_bot_move(state: PlayGameState, bot: ChessBot) -> PlayGameState:
-    if state.board.is_game_over():
+    if board_is_over(state.board):
         return PlayGameState(
             board=state.board,
             user_color=state.user_color,
@@ -235,10 +236,10 @@ def game_status_message(state: PlayGameState) -> str | None:
 
     board = state.board
     user_color = state.user_color
-    if not board.is_game_over():
+    if not board_is_over(board):
         return None
 
-    outcome = board.outcome()
+    outcome = board.outcome(claim_draw=True)
     if outcome is None:
         return "Game over."
 

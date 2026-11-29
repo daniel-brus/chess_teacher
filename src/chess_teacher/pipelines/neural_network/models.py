@@ -141,6 +141,16 @@ class BaselineModel(TableDataClass):
         return cls.fetch_all_from_db(db_client, order_by='"trained_at" DESC')
 
     @classmethod
+    def fetch_by_version(cls, db_client: DatabaseClient, version: str) -> BaselineModel | None:
+        db_client.ensure_metadata(cls.get_metadata())
+        rows = cls.fetch_all_from_db(
+            db_client,
+            where=generate_ident_is_literal("version", version),
+            limit=1,
+        )
+        return rows[0] if rows else None
+
+    @classmethod
     def current_parent_baseline(cls, db_client: DatabaseClient) -> BaselineModel | None:
         """The platform model personal runs warm-start from, if one has been adopted."""
         rows = cls.fetch_all_from_db(
@@ -444,3 +454,54 @@ class GameSplitAssignment(TableDataClass):
     @classmethod
     def get_id_hash_columns(cls) -> tuple[str, ...]:
         return ()
+
+
+@dataclass(frozen=True)
+class StrengthGame(TableDataClass):
+    id: str
+    match_id: str
+    game_index: int
+    white_id: str
+    black_id: str
+    opening_id: str
+    result: str
+    reason: str
+    ply_count: int
+    pgn: str
+    played_at: datetime
+    adjudicated: bool = False
+
+    @classmethod
+    def get_yaml_path(cls) -> Path:
+        return Path(__file__).parent / "metadata.yml"
+
+    @classmethod
+    def get_key(cls) -> str:
+        return "strength_games"
+
+    @classmethod
+    def get_id_hash_columns(cls) -> tuple[str, ...]:
+        return ("match_id", "game_index")
+
+
+@dataclass(frozen=True)
+class StrengthRating(TableDataClass):
+    id: str
+    bot_id: str
+    anchor_set_id: str
+    elo: float
+    stderr: float
+    games_used: int
+    computed_at: datetime
+
+    @classmethod
+    def get_yaml_path(cls) -> Path:
+        return Path(__file__).parent / "metadata.yml"
+
+    @classmethod
+    def get_key(cls) -> str:
+        return "strength_ratings"
+
+    @classmethod
+    def get_id_hash_columns(cls) -> tuple[str, ...]:
+        return ("bot_id", "anchor_set_id", "computed_at")

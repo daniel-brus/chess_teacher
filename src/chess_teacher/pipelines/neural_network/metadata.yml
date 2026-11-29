@@ -330,3 +330,102 @@ tables:
         data_type: timestamptz
         nullable: true
         comment: When the current holder took the slot. Older than the stale window can be taken over.
+
+  strength_games:
+    schema: ml
+    table: strength_games
+    comment: One played game from a bot strength match
+    primary_key:
+      - id
+    indexes:
+      - name: idx_strength_games_match
+        columns: [match_id]
+    columns:
+      - name: id
+        data_type: text
+        nullable: false
+        comment: Hash of match_id and game_index
+      - name: match_id
+        data_type: text
+        nullable: false
+        comment: Groups the games from one strength run
+      - name: game_index
+        data_type: integer
+        nullable: false
+        comment: Zero-based index inside the match
+      - name: white_id
+        data_type: text
+        nullable: false
+        comment: Bot id that played white (baseline:v3 or stockfish:elo:1500)
+      - name: black_id
+        data_type: text
+        nullable: false
+        comment: Bot id that played black
+      - name: opening_id
+        data_type: text
+        nullable: false
+        comment: Opening book key
+      - name: result
+        data_type: text
+        nullable: false
+        comment: 1-0, 0-1, or 1/2-1/2 from White's point of view
+      - name: reason
+        data_type: text
+        nullable: false
+        comment: Why the game stopped
+      - name: ply_count
+        data_type: integer
+        nullable: false
+        comment: Half-moves played from the opening position
+      - name: adjudicated
+        data_type: boolean
+        nullable: false
+        default: false
+        comment: True when a ply cap or illegal move ended the game
+      - name: pgn
+        data_type: text
+        nullable: false
+        comment: Game score, including the result header
+      - name: played_at
+        data_type: timestamptz
+        nullable: false
+        comment: When the game was played
+
+  strength_ratings:
+    schema: ml
+    table: strength_ratings
+    comment: Anchored Elo snapshot from a strength match
+    primary_key:
+      - id
+    indexes:
+      - name: idx_strength_ratings_bot
+        columns: [bot_id]
+    columns:
+      - name: id
+        data_type: text
+        nullable: false
+        comment: Hash of bot_id, anchor_set_id, and computed_at
+      - name: bot_id
+        data_type: text
+        nullable: false
+        comment: Subject bot id
+      - name: anchor_set_id
+        data_type: text
+        nullable: false
+        comment: Opponent ids used, joined with +
+      - name: elo
+        data_type: double precision
+        nullable: false
+        comment: Fitted arena Elo against the anchors
+      - name: stderr
+        data_type: double precision
+        nullable: false
+        comment: Standard error of the fitted Elo
+      - name: games_used
+        data_type: integer
+        nullable: false
+        comment: Games that entered the fit, including swept probes
+      - name: computed_at
+        data_type: timestamptz
+        nullable: false
+        comment: When the fit was written

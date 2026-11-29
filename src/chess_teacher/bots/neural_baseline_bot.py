@@ -145,6 +145,7 @@ class NeuralBaselineBot(ChessBot):
             board.ply(),
             eval_depth=CANDIDATE_STOCKFISH_DEPTH,
             candidate_nodes=self.candidate_nodes,
+            engine=self._engine,
         )
         evals = evaluated.candidate_evals
         t_sf = time.perf_counter()

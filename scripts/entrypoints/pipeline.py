@@ -4,6 +4,7 @@ import argparse
 import sys
 import time
 
+from chess_teacher.bots.strength_catchup import USER_STRENGTH_LIMIT, run_strength_catchup
 from chess_teacher.pipelines.modes import PIPELINE_MODES, PipelineMode
 from chess_teacher.pipelines.runner import run_pipeline
 from chess_teacher.platform.user import User
@@ -62,6 +63,8 @@ def main() -> int:
 
     started_at = time.monotonic()
     results = run_pipeline(user, db_client, mode=args.mode, progress_window=progress_window)
+    if accounts:
+        run_strength_catchup(user_id=user.user_id, limit=USER_STRENGTH_LIMIT)
     duration_s = time.monotonic() - started_at
 
     aggregated = aggregate_pipeline_run_results(results)
