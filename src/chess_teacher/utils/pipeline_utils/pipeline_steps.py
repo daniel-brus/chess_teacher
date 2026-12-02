@@ -455,10 +455,13 @@ class TransformStep(LoadToDatabaseStep):
         *,
         after_key: str | None = None,
     ) -> pl.DataFrame:
-        """Hash-friendly anti-join: LEFT JOIN target … WHERE target key IS NULL.
+        """Skip source rows whose incremental key already exists in the target.
 
-        Prefer this over correlated ``NOT EXISTS`` for large catch-up scans — the
-        planner can hash/merge on the join key instead of probing per source row.
+        Uses ``NOT EXISTS`` matched on the target primary join key only (no
+        extra account predicate on the target). With ``ORDER BY`` + ``LIMIT``,
+        that shape lets Postgres nest-loop from an account/game index and probe
+        the target PK — unlike ``LEFT JOIN … ORDER BY pk``, which often merge-
+        joins both global primary keys and filters ``account_id`` too late.
         """
         assert self.on is not None and self.source_column is not None
         source_q = self.source_table_metadata.qualified_name_sql()
@@ -473,17 +476,14 @@ class TransformStep(LoadToDatabaseStep):
         else:
             select_cols = f"{src_alias}.*"
 
-        join_on = f"{tgt_alias}.{on_col} = {src_alias}.{source_col}"
-        scope_where = self._incremental_filter.scope_where
-        if scope_where:
-            # scope_where is an unqualified clause like `"account_id" = '...'`.
-            join_on += f" AND ({tgt_alias}.{scope_where})"
-
         where_parts: list[str] = []
         source_where = self._context_where_clause(self.source_table_metadata, context)
         if source_where:
             where_parts.append(f"({src_alias}.{source_where})")
-        where_parts.append(f"{tgt_alias}.{on_col} IS NULL")
+        where_parts.append(
+            f"NOT EXISTS (SELECT 1 FROM {target_q} AS {tgt_alias} "
+            f"WHERE {tgt_alias}.{on_col} = {src_alias}.{source_col})"
+        )
 
         order_by: str | None = None
         limit: int | None = None
@@ -496,13 +496,7 @@ class TransformStep(LoadToDatabaseStep):
                     f"{src_alias}.{quote_ident(order_column)} > {quote_literal(after_key)}"
                 )
 
-        sql = (
-            f"SELECT {select_cols}\n"
-            f"FROM {source_q} AS {src_alias}\n"
-            f"LEFT JOIN {target_q} AS {tgt_alias}\n"
-            f"  ON {join_on}\n"
-            f"WHERE {' AND '.join(where_parts)}"
-        )
+        sql = f"SELECT {select_cols}\nFROM {source_q} AS {src_alias}\nWHERE {' AND '.join(where_parts)}"
         if order_by:
             sql += f"\nORDER BY {order_by}"
         if limit is not None:
