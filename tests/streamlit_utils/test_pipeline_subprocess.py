@@ -86,9 +86,10 @@ def _use_run_dir(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
 def test_pipeline_command_emits_progress_on_stdout() -> None:
     command = pipeline_command("abc")
     assert command[-3:] == ["--user-id", "abc", "--progress-stdout"]
-    assert command[1].endswith("scripts/entrypoints/pipeline.py")
+    assert Path(command[1]).parts[-3:] == ("scripts", "entrypoints", "pipeline.py")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The supervisor uses POSIX process groups.")
 def test_follow_to_exit_replays_the_progress_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -109,6 +110,7 @@ def test_follow_to_exit_replays_the_progress_line(
         _stop(run.pid)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The supervisor uses POSIX process groups.")
 def test_stopped_watcher_leaves_the_pipeline_running(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -139,6 +141,7 @@ def test_stopped_watcher_leaves_the_pipeline_running(
         _stop(run.pid)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="The supervisor uses POSIX process groups.")
 def test_nonzero_exit_is_reported(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _use_run_dir(monkeypatch, tmp_path)
     run = start_detached_pipeline("fails", command=_python("import sys; sys.exit(3)"))

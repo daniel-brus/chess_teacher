@@ -271,6 +271,8 @@ class TrainModelStep(PipelineStep):
         # A fit that fails for memory is not retried in this process: the datums
         # are released while the child runs, and a second attempt would reload
         # TensorFlow into the same tight host. The next cron loads them again.
+        # FitMemoryError (via StepProcessError) stays a real pipeline failure so
+        # it ERROR-logs; the raised pre-check should make that rare.
         super().__init__(name="TrainModel", process=process, max_retries=0)
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:

@@ -23,5 +23,8 @@ def test_nightly_maintenance_trains_and_promotes_the_baseline(monkeypatch) -> No
         "chess_teacher.maintenance.main.run_baseline_training_pipeline",
         train,
     )
+    scored = MagicMock()
+    monkeypatch.setattr("chess_teacher.maintenance.main.run_strength_catchup", scored)
 
     assert run_nightly_maintenance() == (maintenance, (training,))
+    scored.assert_called_once_with(user_id=None, limit=3)

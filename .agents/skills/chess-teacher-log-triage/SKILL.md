@@ -48,6 +48,7 @@ Always `--json`. From repo root with venv. Important subcommands:
 | `eval-write --evaluation '{...}'` | Audit + Slack text |
 | `grace-check` / `grace-add` | Post-merge suppress window |
 | `find-issue` / `ensure-issue` | GitHub create/comment/reopen |
+| `list-open-issues` / `relevance-check` | Check open fingerprinted issues against this run |
 
 Library code: `chess_teacher.maintenance.log_triage`.
 
@@ -59,8 +60,10 @@ Channel `#chess-teacher-triage` (`C0CMEAGLX61`) — see [SLACK.md](SLACK.md).
 
 1. Load state + locks; scan logs since `watermark_ts` (via **chess-teacher-logs** / GHA `gh`).
 2. For each open/reopen candidate: scout → High/Low/Judge debate → `eval-write` → Slack → `decide`.
-3. On `act`: `ensure-issue` with labels `from-logs|from-ci|from-vps` + `agent-fix`.
-4. Rewrite verbose handoff; advance watermark only if `source_ok`.
+3. Run `list-open-issues` + `relevance-check` against this run's signature set.
+4. For each quiet issue (not seen this run): `ensure-issue --action comment` + Slack note ("not closing").
+5. On `act`: `ensure-issue` with labels `from-logs|from-ci|from-vps` + `agent-fix`.
+6. Rewrite verbose handoff; advance watermark only if `source_ok`.
 
 Implement Automation (separate): on `agent-fix` → claim `in-progress` → PR to **`develop`** with `Fixes #N` → never merge.
 

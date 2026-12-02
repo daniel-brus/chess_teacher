@@ -18,19 +18,26 @@ class StockfishBot(ChessBot):
 
     def __init__(
         self,
-        depth: int,
+        depth: int | None = None,
         *,
+        elo: int | None = None,
         path: str | None = None,
         threads: int | None = None,
         hash_mb: int | None = None,
     ) -> None:
-        self.depth = depth
+        if (depth is None) == (elo is None):
+            raise ValueError("StockfishBot needs exactly one of depth or elo.")
+        self.elo = elo
+        if elo is not None:
+            self.name = f"Stockfish {elo}"
         self._engine = StockfishEngine(
-            depth=depth,
+            depth=12 if depth is None else depth,
+            elo=elo,
             path=path,
             threads=threads,
             hash_mb=hash_mb,
         )
+        self.depth = self._engine.depth
         self._engine.__enter__()
 
     def choose_move(self, board: chess.Board) -> chess.Move:

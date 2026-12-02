@@ -60,6 +60,12 @@ _PREPROCESS_GAME_BATCH_SIZE = 500
 # (or Stockfish MultiPV payloads) are held in-process.
 _PREPROCESS_MOVE_BATCH_SIZE = 2000
 
+# PipelineContext.extras key: game_ids ExtractUserMoves just wrote moves for.
+# EnrichCheap scopes its anti-join to this set when present (incremental path).
+CHEAP_ENRICH_GAME_IDS_EXTRA = "cheap_enrich_game_ids"
+# Cap SQL ``IN (...)`` size when scoping EnrichCheap to those games.
+_CHEAP_ENRICH_GAME_ID_IN_CHUNK = 500
+
 
 class RawGamesToGamesStep(TransformStep):
     """Transform raw_games rows into enriched games rows for the current account."""
@@ -118,12 +124,35 @@ class ExtractUserMovesStep(TransformStep):
             batch_size=_PREPROCESS_GAME_BATCH_SIZE,
         )
 
+    def _process_loaded_frame(
+        self,
+        db_client: DatabaseClient,
+        context: PipelineContext,
+        df: pl.DataFrame,
+    ) -> None:
+        """Stash source game_ids so EnrichCheap can anti-join only those games."""
+        if df.height > 0 and "game_id" in df.columns:
+            game_ids = context.extras.setdefault(CHEAP_ENRICH_GAME_IDS_EXTRA, set())
+            if not isinstance(game_ids, set):
+                game_ids = set(game_ids)
+                context.extras[CHEAP_ENRICH_GAME_IDS_EXTRA] = game_ids
+            game_ids.update(str(game_id) for game_id in df["game_id"].unique().to_list())
+            self.logger.info(
+                f"[{self.name}] Recorded {df['game_id'].n_unique()} game_id(s) for "
+                f"cheap enrich scope (total={len(game_ids)})."
+            )
+        super()._process_loaded_frame(db_client, context, df)
+
 
 class EnrichCheapMoveCharacteristicsStep(TransformStep):
     """Board metrics + move flags into ``move_characteristics`` (no Stockfish).
 
     Inserts/updates rows so expensive Stockfish steps can checkpoint against
     existing ``move_id``s. Expensive columns stay NULL until the next step.
+
+    Incremental load prefers game_ids stashed by :class:`ExtractUserMovesStep`
+    (scoped anti-join). Falls back to account-wide anti-join for catch-up when
+    that set is absent (e.g. mc holes without new move extraction).
     """
 
     _SOURCE_COLUMNS: tuple[str, ...] = (
@@ -172,7 +201,7 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
         *,
         after_key: str | None = None,
     ) -> pl.DataFrame:
-        """Skip the NOT EXISTS anti-join when account move/mc counts already match."""
+        """Skip anti-join when counts match; else game-scope or account fallback."""
         empty = pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
         if self.on is not None and after_key is None and context.account_id is not None:
             moves_meta = Move.get_metadata()
@@ -187,7 +216,81 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
                         "(no missing cheap rows)."
                     )
                     return empty
+
+        raw_ids = context.extras.get(CHEAP_ENRICH_GAME_IDS_EXTRA)
+        if self.on is not None and raw_ids:
+            game_ids = sorted({str(game_id) for game_id in raw_ids})
+            if game_ids:
+                self.logger.info(
+                    f"[{self.name}] Loading missing cheap rows scoped to "
+                    f"{len(game_ids)} ExtractUserMoves game_id(s)."
+                )
+                return self._load_records_for_game_ids(
+                    db_client, context, game_ids, after_key=after_key
+                )
+
         return super()._load_records(db_client, context, after_key=after_key)
+
+    def _load_records_for_game_ids(
+        self,
+        db_client: DatabaseClient,
+        context: PipelineContext,
+        game_ids: list[str],
+        *,
+        after_key: str | None = None,
+    ) -> pl.DataFrame:
+        """Anti-join moves→mc for a known game_id set (incremental path)."""
+        source = self.source_table_metadata.qualified_name_sql()
+        if not db_client.table_exists(self.source_table_metadata):
+            self.logger.warning(
+                f"[{self.name}] Source table {source} does not exist; using empty frame."
+            )
+            return pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
+
+        context.progress_update(f"Reading records from {source} (game-scoped)...")
+        moves_sql = Move.get_metadata().qualified_name_sql()
+        mc_sql = MoveCharacteristics.get_metadata().qualified_name_sql()
+        select_cols = ", ".join(f"m.{quote_ident(col)}" for col in self._SOURCE_COLUMNS)
+
+        # Chunk large IN lists; keyset pagination still uses move_id.
+        in_groups = [
+            ", ".join(
+                quote_literal(game_id)
+                for game_id in game_ids[i : i + _CHEAP_ENRICH_GAME_ID_IN_CHUNK]
+            )
+            for i in range(0, len(game_ids), _CHEAP_ENRICH_GAME_ID_IN_CHUNK)
+        ]
+        game_pred = " OR ".join(f"m.{quote_ident('game_id')} IN ({group})" for group in in_groups)
+        if len(in_groups) > 1:
+            game_pred = f"({game_pred})"
+
+        where_parts = [
+            game_pred,
+            (
+                f"NOT EXISTS (SELECT 1 FROM {mc_sql} AS c "
+                f"WHERE c.{quote_ident('move_id')} = m.{quote_ident('move_id')})"
+            ),
+        ]
+        source_where = self._context_where_clause(self.source_table_metadata, context)
+        if source_where:
+            where_parts.append(f"(m.{source_where})")
+        if after_key is not None:
+            where_parts.append(f"m.{quote_ident('move_id')} > {quote_literal(after_key)}")
+
+        sql = (
+            f"SELECT {select_cols}\n"
+            f"FROM {moves_sql} AS m\n"
+            f"WHERE {' AND '.join(where_parts)}\n"
+            f"ORDER BY m.{quote_ident('move_id')}"
+        )
+        if self.batch_size is not None:
+            sql += f"\nLIMIT {int(self.batch_size)}"
+        sql += ";"
+
+        rows = db_client.engine.execute_parameterized_query(sql, {})
+        if not rows:
+            return pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
+        return pl.DataFrame(rows)
 
 
 class EnrichExpensiveMoveCharacteristicsStep(TransformStep):

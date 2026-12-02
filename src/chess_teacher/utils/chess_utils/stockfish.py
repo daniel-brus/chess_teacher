@@ -46,6 +46,24 @@ def game_over_white_pov_pawns(board: chess.Board) -> float:
     return 100.0 if outcome.winner == chess.WHITE else -100.0
 
 
+# Polynomial from Stockfish ``Skill`` (search.h): UCI_Elo maps onto skill 0..19.
+# The weakened move is chosen at depth ``1 + int(skill)``. Searching deeper
+# does not change that move, and the limiter searches four lines.
+_UCI_ELO_MIN = 1320
+_UCI_ELO_MAX = 3190
+
+
+def elo_pick_depth(elo: int) -> int:
+    """Search depth at which Stockfish freezes a ``UCI_Elo`` move."""
+    if elo < _UCI_ELO_MIN or elo > _UCI_ELO_MAX:
+        raise ValueError(f"UCI_Elo must be inside {_UCI_ELO_MIN}..{_UCI_ELO_MAX}, got {elo}.")
+    span = _UCI_ELO_MAX - _UCI_ELO_MIN
+    unit = (elo - _UCI_ELO_MIN) / span
+    level = ((37.2473 * unit - 40.8525) * unit + 22.2943) * unit - 0.311438
+    level = min(19.0, max(0.0, level))
+    return 1 + int(level)
+
+
 def stockfish_uci_parameters(
     *,
     threads: int | None = None,
@@ -65,17 +83,23 @@ def stockfish_uci_parameters(
 
 
 class StockfishEngine(AbstractContextManager["StockfishEngine"]):
-    """Thin wrapper around the ``stockfish`` package with white-POV eval helpers."""
+    """Thin wrapper around the ``stockfish`` package with white-POV eval helpers.
+
+    FENs are checked with python-chess. ``Stockfish.is_fen_valid`` is not used:
+    it starts a second engine and runs a depth-10 search.
+    """
 
     def __init__(
         self,
         *,
         depth: int = 12,
+        elo: int | None = None,
         path: str | None = None,
         threads: int | None = None,
         hash_mb: int | None = None,
     ) -> None:
-        self.depth = depth
+        self.elo = elo
+        self.depth = elo_pick_depth(elo) if elo is not None else depth
         self.path = path or get_stockfish_path()
         self._uci_parameters = stockfish_uci_parameters(threads=threads, hash_mb=hash_mb)
         self._engine: Stockfish | None = None
@@ -93,6 +117,9 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
             depth=self.depth,
             parameters=self._uci_parameters,
         )
+        if self.elo is not None:
+            self._engine.set_elo_rating(self.elo)
+            self._engine.set_depth(self.depth)
         return self
 
     def __exit__(self, *args: object) -> None:
@@ -119,9 +146,6 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
             return game_over_white_pov_pawns(board)
 
         engine = self._require_engine()
-        if not engine.is_fen_valid(fen):
-            _logger.warning("Stockfish rejected FEN: %s", fen)
-            return None
         engine.set_fen_position(fen)
         score = evaluation_to_white_pov_pawns(engine.get_evaluation(), fen)
         _logger.debug(
@@ -160,10 +184,6 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
             return {}
 
         engine = self._require_engine()
-        if not engine.is_fen_valid(fen):
-            _logger.warning("Stockfish rejected FEN for MultiPV: %s", fen)
-            return {}
-
         engine.set_fen_position(fen)
         previous_perspective = engine.get_turn_perspective()
         engine.set_turn_perspective(False)
@@ -224,12 +244,10 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
 
     def choose_move(self, board: chess.Board) -> chess.Move:
         """Return Stockfish's best move for ``board``."""
-        if board.is_game_over():
+        if board.outcome(claim_draw=True) is not None:
             raise ValueError("Cannot choose a move in a finished game.")
         fen = board.fen(en_passant="fen")
         engine = self._require_engine()
-        if not engine.is_fen_valid(fen):
-            raise ValueError(f"Stockfish rejected FEN: {fen!r}")
         engine.set_fen_position(fen)
         best_uci = engine.get_best_move()
         if best_uci is None:

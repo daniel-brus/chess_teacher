@@ -8,7 +8,12 @@ from uuid import uuid4
 
 import polars as pl
 
-from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy, WriteResult
+from chess_teacher.utils.db.client import (
+    DatabaseClient,
+    MergeStrategy,
+    WriteResult,
+    _rows_to_polars_dataframe,
+)
 from chess_teacher.utils.exception_utils import MetadataError, PipelineError
 from chess_teacher.utils.files.file_loader import FileLoader, FileLoaderFactory
 from chess_teacher.utils.files.file_utils import FileType, TextStreamSource
@@ -396,6 +401,14 @@ class TransformStep(LoadToDatabaseStep):
 
         return None
 
+    def _incremental_anti_join_applicable(self) -> bool:
+        """True when load should exclude source rows already present in the target."""
+        if self.on is None or self.source_column is None:
+            return False
+        source_columns = set(self.source_table_metadata.column_names())
+        target_columns = set(self.table_metadata.column_names())
+        return self.source_column in source_columns and self.on in target_columns
+
     def _load_records(
         self,
         db_client: DatabaseClient,
@@ -411,9 +424,11 @@ class TransformStep(LoadToDatabaseStep):
             )
             return pl.DataFrame()
         context.progress_update(f"Reading records from {source}...")
-        where = self._context_where_clause(self.source_table_metadata, context)
-        where = self._with_incremental_anti_join(where)
 
+        if self._incremental_anti_join_applicable():
+            return self._load_records_with_anti_join(db_client, context, after_key=after_key)
+
+        where = self._context_where_clause(self.source_table_metadata, context)
         order_by: str | None = None
         limit: int | None = None
         if self.batch_size is not None:
@@ -433,31 +448,67 @@ class TransformStep(LoadToDatabaseStep):
             as_polars=True,
         )
 
-    def _with_incremental_anti_join(self, where: str | None) -> str | None:
-        """Skip source rows whose incremental key already exists in the target table."""
-        if self.on is None or self.source_column is None:
-            return where
+    def _load_records_with_anti_join(
+        self,
+        db_client: DatabaseClient,
+        context: PipelineContext,
+        *,
+        after_key: str | None = None,
+    ) -> pl.DataFrame:
+        """Skip source rows whose incremental key already exists in the target.
 
-        source_columns = set(self.source_table_metadata.column_names())
-        target_columns = set(self.table_metadata.column_names())
-        if self.source_column not in source_columns or self.on not in target_columns:
-            return where
-
+        Uses ``NOT EXISTS`` matched on the target primary join key only (no
+        extra account predicate on the target). With ``ORDER BY`` + ``LIMIT``,
+        that shape lets Postgres nest-loop from an account/game index and probe
+        the target PK — unlike ``LEFT JOIN … ORDER BY pk``, which often merge-
+        joins both global primary keys and filters ``account_id`` too late.
+        """
+        assert self.on is not None and self.source_column is not None
         source_q = self.source_table_metadata.qualified_name_sql()
         target_q = self.table_metadata.qualified_name_sql()
-        anti_join = (
-            f"NOT EXISTS (SELECT 1 FROM {target_q} AS _inc_tgt "
-            f"WHERE _inc_tgt.{quote_ident(self.on)} = "
-            f"{source_q}.{quote_ident(self.source_column)}"
-        )
-        scope_where = self._incremental_filter.scope_where
-        if scope_where:
-            anti_join += f" AND ({scope_where})"
-        anti_join += ")"
+        src_alias = "_inc_src"
+        tgt_alias = "_inc_tgt"
+        on_col = quote_ident(self.on)
+        source_col = quote_ident(self.source_column)
 
-        if where:
-            return f"({where}) AND {anti_join}"
-        return anti_join
+        if self.source_columns:
+            select_cols = ", ".join(f"{src_alias}.{quote_ident(c)}" for c in self.source_columns)
+        else:
+            select_cols = f"{src_alias}.*"
+
+        where_parts: list[str] = []
+        source_where = self._context_where_clause(self.source_table_metadata, context)
+        if source_where:
+            where_parts.append(f"({src_alias}.{source_where})")
+        where_parts.append(
+            f"NOT EXISTS (SELECT 1 FROM {target_q} AS {tgt_alias} "
+            f"WHERE {tgt_alias}.{on_col} = {src_alias}.{source_col})"
+        )
+
+        order_by: str | None = None
+        limit: int | None = None
+        if self.batch_size is not None:
+            order_column = self._batch_order_column()
+            order_by = f"{src_alias}.{quote_ident(order_column)}"
+            limit = self.batch_size
+            if after_key is not None:
+                where_parts.append(
+                    f"{src_alias}.{quote_ident(order_column)} > {quote_literal(after_key)}"
+                )
+
+        sql = f"SELECT {select_cols}\nFROM {source_q} AS {src_alias}\nWHERE {' AND '.join(where_parts)}"
+        if order_by:
+            sql += f"\nORDER BY {order_by}"
+        if limit is not None:
+            sql += f"\nLIMIT {limit}"
+        sql += ";"
+
+        rows = db_client.engine.execute_parameterized_query(sql, {})
+        return _rows_to_polars_dataframe(
+            rows,
+            self.source_table_metadata,
+            columns=self.source_columns,
+        )
 
 
 class StorageToTableStep(LoadToDatabaseStep):
