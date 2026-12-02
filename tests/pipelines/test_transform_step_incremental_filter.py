@@ -172,14 +172,14 @@ def test_transform_step_load_records_applies_incremental_anti_join() -> None:
 
     db_client.read.assert_not_called()
     sql = db_client.engine.execute_parameterized_query.call_args[0][0]
-    assert "LEFT JOIN" in sql
+    assert "NOT EXISTS" in sql
     assert 'FROM "games"."raw_games" AS _inc_src' in sql
-    assert 'LEFT JOIN "games"."games" AS _inc_tgt' in sql
+    assert 'FROM "games"."games" AS _inc_tgt' in sql
     assert '_inc_tgt."game_id" = _inc_src."game_id"' in sql
-    assert '_inc_tgt."game_id" IS NULL' in sql
     assert "_inc_src.\"account_id\" = 'acct-1'" in sql
-    assert "_inc_tgt.\"account_id\" = 'acct-1'" in sql
-    assert "NOT EXISTS" not in sql
+    # Target-side account filter avoided so planner can nest-loop to PK.
+    assert '_inc_tgt."account_id"' not in sql
+    assert "LEFT JOIN" not in sql
 
 
 def test_transform_step_load_records_skips_anti_join_when_on_none() -> None:
@@ -199,5 +199,5 @@ def test_transform_step_load_records_skips_anti_join_when_on_none() -> None:
 
     where = db_client.read.call_args.kwargs["where"]
     assert where == "\"account_id\" = 'acct-1'"
-    assert "LEFT JOIN" not in where
+    assert "NOT EXISTS" not in where
     db_client.engine.execute_parameterized_query.assert_not_called()

@@ -125,9 +125,9 @@ def test_transform_step_load_records_batch_adds_order_limit_and_keyset() -> None
 
     db_client.read.assert_not_called()
     sql = db_client.engine.execute_parameterized_query.call_args[0][0]
-    assert "LEFT JOIN" in sql
+    assert "NOT EXISTS" in sql
     assert "LIMIT 500" in sql
     assert 'ORDER BY _inc_src."game_id"' in sql
     assert "_inc_src.\"game_id\" > 'game-100'" in sql
-    assert '_inc_tgt."game_id" IS NULL' in sql
-    assert "NOT EXISTS" not in sql
+    assert '_inc_tgt."game_id" = _inc_src."game_id"' in sql
+    assert "LEFT JOIN" not in sql
