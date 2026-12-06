@@ -17,6 +17,10 @@ class PipelineResult(StrEnum):
     IN_PROGRESS = "in_progress"
 
 
+class PartialRunError(RuntimeError):
+    """A step failed, later steps are skipped, and the run is stored as partial."""
+
+
 @dataclass(frozen=True)
 class StepResult:
     name: str
@@ -24,6 +28,7 @@ class StepResult:
     started_at: datetime
     finished_at: datetime
     error_message: str | None = None
+    partial_run: bool = False
 
     @property
     def duration_seconds(self) -> float:

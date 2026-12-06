@@ -1,6 +1,6 @@
 # Remote TensorFlow and Stockfish worker
 
-**Status:** plan. No code yet. The laptop setup can start before any of this code exists.
+**Status:** code on `feature/remote-engine-worker`. The laptop steps are still manual. Prod stays on local engines until `ENGINE_WORKER_URL` is set.
 
 **Branch:** `feature/remote-engine-worker` (from `develop`)
 

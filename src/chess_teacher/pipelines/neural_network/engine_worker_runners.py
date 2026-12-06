@@ -1,0 +1,192 @@
+"""Child processes the HTTP server starts. None of this runs in unit tests."""
+
+from __future__ import annotations
+
+import json
+import pickle
+import subprocess
+import sys
+import tempfile
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
+from typing import Any
+
+from chess_teacher.utils.engine_worker.transfer import download_url, upload_put
+from chess_teacher.utils.logging import get_logger
+from chess_teacher.utils.pipeline_utils.step_process import StepProcess
+
+logger = get_logger()
+
+_TRAIN: StepProcess | None = None
+_PLAY: subprocess.Popen[str] | None = None
+
+
+def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Download the pickle and weights, run ``tf_worker``, PUT the new model."""
+    process = _train_process()
+    with tempfile.TemporaryDirectory(prefix="engine-train-") as tmp:
+        root = Path(tmp)
+        batch_path = root / "batch.pkl"
+        download_url(str(payload["batch_url"]), batch_path)
+        datums = pickle.loads(batch_path.read_bytes())  # nosec B301  # our presigned object
+        if op == "fit":
+            weights_path = _optional_download(payload.get("parent_url"), root / "parent.keras")
+            fitted = process.call("fit", datums=datums, weights_path=weights_path)
+            model_path = Path(str(fitted["model_path"]))
+            upload_put(str(payload["model_put_url"]), model_path.read_bytes())
+            return {"metrics": _jsonable(fitted.get("metrics"))}
+        if op == "score":
+            model_path = _optional_download(payload.get("model_url"), root / "model.keras")
+            parent_path = _optional_download(payload.get("parent_url"), root / "parent.keras")
+            if model_path is None:
+                raise ValueError("score requires model_url")
+            scored = process.call(
+                "score",
+                model_path=model_path,
+                parent_weights_path=parent_path,
+                datums=datums,
+            )
+            return {
+                "candidate_eval": _metrics_json(scored.get("candidate_eval")),
+                "parent_eval": _metrics_json(scored.get("parent_eval")),
+            }
+        weights_path = _optional_download(payload.get("weights_url"), root / "weights.keras")
+        if weights_path is None:
+            raise ValueError("score_weights requires weights_url")
+        scored_one = process.call("score_weights", weights_path=weights_path, datums=datums)
+        return {"metrics": _metrics_json(scored_one)}
+
+
+def evaluate_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    del op
+    completed = _run_module(
+        "chess_teacher.pipelines.fen_eval_cache.eval_worker",
+        payload,
+        timeout=30 * 60,
+    )
+    if not isinstance(completed, dict):
+        raise RuntimeError("evaluate worker returned an invalid body")
+    return completed
+
+
+def strength_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    del op
+    completed = _run_module("chess_teacher.bots.strength_worker", payload, timeout=6 * 60 * 60)
+    if not isinstance(completed, dict):
+        raise RuntimeError("strength worker returned an invalid body")
+    return completed
+
+
+def play_runner(op: str, payload: dict[str, Any]) -> Any:
+    """One long-lived JSON child. ``close`` is called when the HTTP server exits."""
+    process = _play_process()
+    _write(process, {"op": op, "payload": payload})
+    reply = _read(process)
+    if not reply.get("ok"):
+        raise RuntimeError(str(reply.get("error") or op))
+    result = reply.get("result")
+    return result if isinstance(result, dict) else {}
+
+
+def play_runner_close() -> None:
+    global _PLAY
+    process = _PLAY
+    _PLAY = None
+    if process is None or process.poll() is not None:
+        return
+    try:
+        _write(process, {"op": "shutdown", "payload": {}})
+        process.wait(timeout=5)
+    except Exception:
+        process.kill()
+
+
+play_runner.close = play_runner_close  # type: ignore[attr-defined]
+
+
+def _train_process() -> StepProcess:
+    global _TRAIN
+    if _TRAIN is None or not _TRAIN.running:
+        _TRAIN = StepProcess("chess_teacher.pipelines.neural_network.tf_worker")
+        _TRAIN.start()
+    return _TRAIN
+
+
+def _play_process() -> subprocess.Popen[str]:
+    global _PLAY
+    if _PLAY is None or _PLAY.poll() is not None:
+        _PLAY = subprocess.Popen(
+            [sys.executable, "-m", "chess_teacher.bots.play_worker", "--json"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+    return _PLAY
+
+
+def _optional_download(url: object, dest: Path) -> Path | None:
+    if not isinstance(url, str) or not url:
+        return None
+    download_url(url, dest)
+    return dest
+
+
+def _run_module(module: str, payload: dict[str, Any], *, timeout: float) -> Any:
+    completed = subprocess.run(
+        [sys.executable, "-m", module],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or module).strip()
+        raise RuntimeError(detail[-2000:])
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"{module} returned invalid JSON") from exc
+
+
+def _write(process: subprocess.Popen[str], message: dict[str, Any]) -> None:
+    if process.stdin is None:
+        raise RuntimeError("play worker stdin is closed")
+    process.stdin.write(json.dumps(message) + "\n")
+    process.stdin.flush()
+
+
+def _read(process: subprocess.Popen[str]) -> dict[str, Any]:
+    if process.stdout is None:
+        raise RuntimeError("play worker stdout is closed")
+    line = process.stdout.readline()
+    if not line:
+        raise RuntimeError("play worker exited")
+    loaded = json.loads(line)
+    if not isinstance(loaded, dict):
+        raise RuntimeError("play worker returned an invalid line")
+    return loaded
+
+
+def _metrics_json(value: Any) -> Any:
+    if value is None:
+        return None
+    if is_dataclass(value) and not isinstance(value, type):
+        return _jsonable(asdict(value))
+    as_dict = getattr(value, "as_dict", None)
+    if callable(as_dict):
+        return _jsonable(as_dict())
+    return _jsonable(value)
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    item = getattr(value, "item", None)
+    if callable(item):
+        return _jsonable(item())
+    return str(value)

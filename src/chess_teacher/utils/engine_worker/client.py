@@ -1,0 +1,213 @@
+"""JSON-over-HTTP client for the laptop engine worker.
+
+Stdlib only. This package must not import TensorFlow, Stockfish, pipelines, or bots.
+An empty ``ENGINE_WORKER_URL`` means the caller keeps today's local child.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
+from typing import Any
+
+from chess_teacher.utils.engine_worker.errors import (
+    EngineBuildMismatchError,
+    EngineWorkerBusyError,
+    EngineWorkerRejectedError,
+    EngineWorkerUnreachableError,
+)
+from chess_teacher.utils.env_utils import get_optional_env_variable
+
+ENGINE_WORKER_URL_ENV = "ENGINE_WORKER_URL"
+ENGINE_WORKER_TOKEN_ENV = "ENGINE_WORKER_TOKEN"
+_PACKAGE = "chess-teacher"
+
+HEALTH_TIMEOUT_S = 3.0
+PLAY_TIMEOUT_S = 30.0
+POLL_INTERVAL_S = 15.0
+EVALUATE_DEADLINE_S = 30 * 60
+TRAIN_DEADLINE_S = 6 * 60 * 60
+PRESIGN_TTL_S = 8 * 60 * 60
+EVAL_CHUNK = 200
+
+_PLAY_OPS = frozenset({"load_model", "choose_move", "unload_model"})
+_TRAIN_OPS = frozenset({"fit", "score", "score_weights"})
+
+
+def build_id() -> str:
+    """Version baked into this install. The same string is in the image."""
+    try:
+        return package_version(_PACKAGE)
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def engine_worker_url() -> str:
+    return get_optional_env_variable(ENGINE_WORKER_URL_ENV).strip().rstrip("/")
+
+
+def engine_worker_enabled() -> bool:
+    return bool(engine_worker_url())
+
+
+def _token() -> str:
+    token = get_optional_env_variable(ENGINE_WORKER_TOKEN_ENV).strip()
+    if not token:
+        raise EngineWorkerUnreachableError("ENGINE_WORKER_TOKEN is empty")
+    return token
+
+
+class EngineWorkerClient:
+    """One VPS-side handle. Play calls are synchronous. Long ops are submit plus poll."""
+
+    def __init__(
+        self,
+        base_url: str | None = None,
+        token: str | None = None,
+        *,
+        sleep: Any = time.sleep,
+        monotonic: Any = time.monotonic,
+    ) -> None:
+        self._base = (base_url if base_url is not None else engine_worker_url()).rstrip("/")
+        self._token = token if token is not None else _token()
+        self._sleep = sleep
+        self._monotonic = monotonic
+
+    def health(self) -> dict[str, Any]:
+        body = self._request("GET", "/health", timeout=HEALTH_TIMEOUT_S)
+        if not isinstance(body, dict):
+            raise EngineWorkerRejectedError("health returned an invalid body")
+        return body
+
+    def assert_same_build(self) -> None:
+        """Refuse a fit or score when the laptop image is not this build."""
+        local = build_id()
+        remote = str(self.health().get("build_id") or "")
+        if not local or local == "unknown" or not remote or remote == "unknown" or local != remote:
+            raise EngineBuildMismatchError(
+                f"engine worker build_id={remote!r} does not match local {local!r}"
+            )
+
+    def submit(
+        self,
+        op: str,
+        payload: dict[str, Any],
+        *,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        if op in _TRAIN_OPS:
+            self.assert_same_build()
+        body = self._request(
+            "POST",
+            "/jobs",
+            payload={"op": op, "payload": payload, "idempotency_key": idempotency_key},
+            timeout=HEALTH_TIMEOUT_S,
+        )
+        if not isinstance(body, dict) or not body.get("job_id"):
+            raise EngineWorkerRejectedError(f"{op} did not return a job id")
+        return body
+
+    def job(self, job_id: str) -> dict[str, Any]:
+        body = self._request("GET", f"/jobs/{job_id}", timeout=HEALTH_TIMEOUT_S)
+        if not isinstance(body, dict):
+            raise EngineWorkerRejectedError("job poll returned an invalid body")
+        return body
+
+    def wait(self, job_id: str, *, deadline_s: float) -> Any:
+        """Poll until the job finishes. A lost job or a deadline is unreachable."""
+        deadline = self._monotonic() + deadline_s
+        while True:
+            try:
+                current = self.job(job_id)
+            except EngineWorkerRejectedError as exc:
+                if "unknown job" in str(exc):
+                    raise EngineWorkerUnreachableError(f"job {job_id} is gone") from exc
+                raise
+            state = current.get("state")
+            if state == "succeeded":
+                return current.get("result")
+            if state == "failed":
+                raise EngineWorkerRejectedError(str(current.get("error") or job_id))
+            if self._monotonic() >= deadline:
+                raise EngineWorkerUnreachableError(f"job {job_id} exceeded {deadline_s:.0f}s")
+            self._sleep(min(POLL_INTERVAL_S, max(0.0, deadline - self._monotonic())))
+
+    def run(self, op: str, payload: dict[str, Any], *, idempotency_key: str | None = None) -> Any:
+        deadline = EVALUATE_DEADLINE_S if op == "evaluate_positions" else TRAIN_DEADLINE_S
+        submitted = self.submit(op, payload, idempotency_key=idempotency_key)
+        return self.wait(str(submitted["job_id"]), deadline_s=deadline)
+
+    def load_model(self, payload: dict[str, Any]) -> dict[str, Any]:
+        body = self._play("load_model", payload)
+        if not isinstance(body, dict):
+            raise EngineWorkerRejectedError("load_model returned an invalid body")
+        return body
+
+    def choose_move(self, payload: dict[str, Any]) -> dict[str, Any]:
+        body = self._play("choose_move", payload)
+        if not isinstance(body, dict):
+            raise EngineWorkerRejectedError("choose_move returned an invalid body")
+        return body
+
+    def unload_model(self) -> None:
+        self._play("unload_model", {})
+
+    def _play(self, op: str, payload: dict[str, Any]) -> Any:
+        return self._request(
+            "POST",
+            "/play",
+            payload={"op": op, "payload": payload},
+            timeout=PLAY_TIMEOUT_S,
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        payload: dict[str, Any] | None = None,
+        timeout: float,
+    ) -> Any:
+        if not self._base:
+            raise EngineWorkerUnreachableError("ENGINE_WORKER_URL is empty")
+        data = None if payload is None else json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self._base}{path}",
+            data=data,
+            method=method,
+            headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/json",
+                **({} if data is None else {"Content-Type": "application/json"}),
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            if exc.code == 401:
+                raise EngineWorkerRejectedError("engine worker rejected the token") from exc
+            if exc.code == 409:
+                raise EngineWorkerBusyError(detail or "engine is busy") from exc
+            if exc.code in {404, 408, 502, 503, 504}:
+                raise EngineWorkerUnreachableError(detail or f"HTTP {exc.code}") from exc
+            raise EngineWorkerRejectedError(detail or f"HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise EngineWorkerUnreachableError(str(exc)) from exc
+        if not raw:
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise EngineWorkerRejectedError("engine worker returned invalid JSON") from exc
+
+
+def client_or_none() -> EngineWorkerClient | None:
+    if not engine_worker_enabled():
+        return None
+    return EngineWorkerClient()

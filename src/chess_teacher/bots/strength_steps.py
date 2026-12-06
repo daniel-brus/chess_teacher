@@ -42,6 +42,75 @@ class StrengthRequest:
     seed: int = 0
 
 
+def subject_needs_neural(spec: str) -> bool:
+    return spec.startswith("baseline:") or spec.startswith("personal:")
+
+
+def subject_weights_uri(spec: str, db_client: DatabaseClient) -> str:
+    """The stored weights URI. Does not load Keras."""
+    if spec.startswith("baseline:"):
+        version = spec.removeprefix("baseline:")
+        row = BaselineModel.fetch_by_version(db_client, version)
+        if row is None or not row.model_uri:
+            raise ValueError(f"No weights for {spec}.")
+        return row.model_uri
+    if spec.startswith("personal:"):
+        try:
+            user_id, version = parse_personal_preset_key(spec)
+        except KeyError as exc:
+            raise ValueError(
+                f"Unsupported subject {spec!r}. Use personal:{{user_id}}:{{version}}."
+            ) from exc
+        where = (
+            f"{generate_ident_is_literal('user_id', user_id)} AND "
+            f"{generate_ident_is_literal('version', version)}"
+        )
+        personal_rows = PersonalModel.fetch_all_from_db(db_client, where=where, limit=1)
+        personal = personal_rows[0] if personal_rows else None
+        if personal is None or not personal.model_uri:
+            raise ValueError(f"No weights for {spec}.")
+        return personal.model_uri
+    raise ValueError(f"{spec} has no neural weights")
+
+
+def _remote_match(request: StrengthRequest, weights_uri: str) -> SubjectMatch:
+    from uuid import uuid4
+
+    from chess_teacher.bots.arena import FinishedGame, RatingFit, SubjectMatch
+    from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+    from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S, EngineWorkerClient
+    from chess_teacher.utils.object_storage.factory import get_raw_storage
+
+    path = MLflowTracker().require_keras_weights(weights_uri)
+    storage = get_raw_storage()
+    key = f"engine-worker/strength/{uuid4().hex}.keras"
+    storage.write_bytes(key, path.read_bytes(), overwrite=True)
+    url = storage.presigned_get_url(key, expires_in=PRESIGN_TTL_S)
+    if not url:
+        raise RuntimeError("storage cannot presign the strength model")
+    result = EngineWorkerClient().run(
+        "strength_match",
+        {
+            "subject_spec": request.subject_spec,
+            "anchor_elo": request.anchor_elo,
+            "n_games": request.n_games,
+            "max_plies": request.max_plies,
+            "seed": request.seed,
+            "weights_url": url,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError("strength_match returned an invalid body")
+    games = tuple(FinishedGame(**game) for game in result["games"])
+    fit = RatingFit(**result["fit"])
+    return SubjectMatch(
+        subject_id=str(result["subject_id"]),
+        match_id=str(result["match_id"]),
+        games=games,
+        fit=fit,
+    )
+
+
 def open_subject(spec: str, db_client: DatabaseClient, *, seed: int) -> ChessBot:
     """Build the bot being rated. Caller closes it."""
     if spec == "random":
@@ -91,11 +160,20 @@ class ResolveStrengthStep(PipelineStep):
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         context.extras["strength_request"] = self._request
-        context.extras["strength_subject"] = open_subject(
-            self._request.subject_spec,
-            db_client,
-            seed=self._request.seed,
-        )
+        from chess_teacher.utils.engine_worker.client import engine_worker_enabled
+
+        if engine_worker_enabled() and subject_needs_neural(self._request.subject_spec):
+            context.extras["strength_remote"] = True
+            context.extras["strength_weights_uri"] = subject_weights_uri(
+                self._request.subject_spec,
+                db_client,
+            )
+        else:
+            context.extras["strength_subject"] = open_subject(
+                self._request.subject_spec,
+                db_client,
+                seed=self._request.seed,
+            )
         logger.info(
             "Strength subject=%s anchor=%s games=%s",
             self._request.subject_spec,
@@ -111,6 +189,18 @@ class PlayStrengthStep(PipelineStep):
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         del db_client
         request: StrengthRequest = context.extras["strength_request"]
+        if context.extras.get("strength_remote"):
+            context.extras["strength_match"] = _remote_match(
+                request,
+                str(context.extras["strength_weights_uri"]),
+            )
+            logger.info(
+                "Strength match remote id=%s games=%s elo=%.0f",
+                context.extras["strength_match"].match_id,
+                context.extras["strength_match"].fit.games_used,
+                context.extras["strength_match"].fit.elo,
+            )
+            return
         subject: ChessBot = context.extras["strength_subject"]
         try:
             match = rate_subject(
