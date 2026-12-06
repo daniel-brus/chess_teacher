@@ -147,7 +147,9 @@ def run_maintenance_in_child() -> PipelineRunResult:
                 f"Maintenance child exited with code {process.exitcode} before returning a result."
             )
         try:
-            status, payload = result_queue.get_nowait()
+            # get_nowait races the queue feeder thread: put() can return before
+            # the object is visible, which showed up as an empty queue on Linux CI.
+            status, payload = result_queue.get(timeout=30)
         except Empty:
             raise RuntimeError("Maintenance child exited without a result.") from None
         if status != "ok":
