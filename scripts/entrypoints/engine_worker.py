@@ -22,4 +22,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    from chess_teacher.utils.process_utils import run_script_main
+
+    run_script_main(main)
