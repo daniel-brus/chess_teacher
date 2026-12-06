@@ -13,6 +13,7 @@ from chess_teacher.maintenance.dataclasses import RawLog, WarningErrorLog
 from chess_teacher.maintenance.pipeline_steps import (
     DeleteOldS3LogFilesStep,
     LoadRawLogsStep,
+    LogSegmentLoadError,
     PromoteWarningErrorLogsStep,
 )
 from chess_teacher.maintenance.transformations import (
@@ -20,8 +21,10 @@ from chess_teacher.maintenance.transformations import (
     ParseLogTimestampColumnsTransformation,
 )
 from chess_teacher.utils.db.client import WriteResult, WriteStrategy
+from chess_teacher.utils.general_utils import quote_ident
 from chess_teacher.utils.object_storage.filesystem import FilesystemObjectStorage
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext
+from chess_teacher.utils.pipeline_utils.pipeline_helpers import PipelineResult
 
 
 def _log_line(
@@ -107,15 +110,29 @@ class TestLoadRawLogsStep:
         db_client = MagicMock()
         db_client.table_exists.return_value = False
 
+        saved: list[pl.DataFrame] = []
+
+        def capture_save(
+            _db_client: MagicMock,
+            _table_metadata: object,
+            data: pl.DataFrame,
+        ) -> WriteResult:
+            saved.append(data)
+            return WriteResult(strategy=WriteStrategy.INSERT_IGNORE, rows_inserted=data.height)
+
         step = LoadRawLogsStep(storage=storage)
-        df = step._load_records(db_client, PipelineContext())
-        assert df.height == 1
-        assert df["log_id"][0] == "log-1"
-        assert df["_source_file"][0] == key
+        monkeypatch.setattr(step, "_save_records", capture_save)
+        step.run(db_client, PipelineContext())
+
+        assert len(saved) == 1
+        assert saved[0].height == 1
+        assert saved[0]["log_id"][0] == "log-1"
+        assert saved[0]["source_file"][0] == key
 
     def test_skips_and_moves_already_loaded_segments(
         self,
         isolate_raw_storage: FilesystemObjectStorage,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
         storage = isolate_raw_storage
         stale_key = _closed_log_key(filename="old.log")
@@ -126,15 +143,26 @@ class TestLoadRawLogsStep:
         db_client = MagicMock()
         db_client.table_exists.return_value = True
         db_client.engine.execute_parameterized_query.return_value = [{"source_file": stale_key}]
+        saved: list[pl.DataFrame] = []
+
+        def capture_save(
+            _db_client: MagicMock,
+            _table_metadata: object,
+            data: pl.DataFrame,
+        ) -> WriteResult:
+            saved.append(data)
+            return WriteResult(strategy=WriteStrategy.INSERT_IGNORE, rows_inserted=data.height)
 
         step = LoadRawLogsStep(storage=storage)
-        df = step._load_records(db_client, PipelineContext())
+        monkeypatch.setattr(step, "_save_records", capture_save)
+        step.run(db_client, PipelineContext())
 
-        assert df.height == 1
-        assert df["log_id"][0] == "new"
+        assert len(saved) == 1
+        assert saved[0]["log_id"][0] == "new"
         assert storage.read_bytes(stale_key) is None
         assert storage.read_bytes(LoadRawLogsStep.processed_key_for_closed(stale_key)) is not None
-        assert storage.read_bytes(new_key) is not None
+        assert storage.read_bytes(new_key) is None
+        assert storage.read_bytes(LoadRawLogsStep.processed_key_for_closed(new_key)) is not None
 
     def test_moves_segments_to_processed_after_successful_run(
         self,
@@ -175,14 +203,120 @@ class TestLoadRawLogsStep:
         db_client.table_exists.return_value = False
 
         step = LoadRawLogsStep(storage=storage)
-        df = step._load_records(db_client, PipelineContext())
-        assert df.height == 0
+        with pytest.raises(LogSegmentLoadError):
+            step.run(db_client, PipelineContext())
 
         quarantined = storage.list_keys(
             LoadRawLogsStep.QUARANTINE_LOG_STORAGE_PREFIX, recursive=True
         )
         assert len(quarantined) == 1
         assert storage.read_bytes(key) is None
+
+    def test_inserts_each_segment_before_loading_the_next(
+        self,
+        isolate_raw_storage: FilesystemObjectStorage,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        storage = isolate_raw_storage
+        first = _closed_log_key(filename="a-first.log")
+        second = _closed_log_key(filename="b-second.log")
+        storage.write_bytes(first, (json.dumps(_log_line(log_id="first")) + "\n").encode())
+        storage.write_bytes(second, (json.dumps(_log_line(log_id="second")) + "\n").encode())
+        first_processed = LoadRawLogsStep.processed_key_for_closed(first)
+        second_processed = LoadRawLogsStep.processed_key_for_closed(second)
+        saved_ids: list[str] = []
+        processed_during_save: list[tuple[bool, bool]] = []
+
+        def capture_save(
+            _db_client: MagicMock,
+            _table_metadata: object,
+            data: pl.DataFrame,
+        ) -> WriteResult:
+            saved_ids.append(data["log_id"][0])
+            processed_during_save.append((
+                storage.read_bytes(first_processed) is not None,
+                storage.read_bytes(second_processed) is not None,
+            ))
+            return WriteResult(strategy=WriteStrategy.INSERT_IGNORE, rows_inserted=1)
+
+        db_client = MagicMock()
+        db_client.table_exists.return_value = False
+        step = LoadRawLogsStep(storage=storage)
+        monkeypatch.setattr(step, "_save_records", capture_save)
+        step.run(db_client, PipelineContext())
+
+        assert saved_ids == ["first", "second"]
+        assert processed_during_save[0] == (False, False)
+        assert processed_during_save[1] == (True, False)
+        assert storage.read_bytes(second_processed) is not None
+
+    def test_failing_second_segment_is_quarantined_and_step_fails(
+        self,
+        isolate_raw_storage: FilesystemObjectStorage,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        storage = isolate_raw_storage
+        first = _closed_log_key(filename="a-first.log")
+        second = _closed_log_key(filename="b-second.log")
+        storage.write_bytes(first, (json.dumps(_log_line(log_id="first")) + "\n").encode())
+        storage.write_bytes(second, (json.dumps(_log_line(log_id="second")) + "\n").encode())
+        saved_ids: list[str] = []
+
+        def capture_save(
+            _db_client: MagicMock,
+            _table_metadata: object,
+            data: pl.DataFrame,
+        ) -> WriteResult:
+            saved_ids.append(data["log_id"][0])
+            if data["log_id"][0] == "second":
+                raise RuntimeError("db down")
+            return WriteResult(strategy=WriteStrategy.INSERT_IGNORE, rows_inserted=1)
+
+        db_client = MagicMock()
+        db_client.table_exists.return_value = False
+        step = LoadRawLogsStep(storage=storage)
+        monkeypatch.setattr(step, "_save_records", capture_save)
+        result = step.execute(db_client, PipelineContext())
+
+        assert saved_ids == ["first", "second"]
+        assert result.result == PipelineResult.FAILURE
+        assert storage.read_bytes(LoadRawLogsStep.processed_key_for_closed(first)) is not None
+        assert storage.read_bytes(second) is None
+        quarantined = storage.list_keys(
+            LoadRawLogsStep.QUARANTINE_LOG_STORAGE_PREFIX, recursive=True
+        )
+        assert len(quarantined) == 1
+        assert storage.read_bytes(LoadRawLogsStep.processed_key_for_closed(second)) is None
+
+    def test_already_loaded_query_is_scoped_to_listed_keys(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(
+            "chess_teacher.maintenance.pipeline_steps._ALREADY_LOADED_CHUNK_SIZE",
+            1,
+        )
+        keys = [_closed_log_key(filename="a.log"), _closed_log_key(filename="b.log")]
+        calls: list[tuple[str, dict[str, str]]] = []
+
+        def execute(sql: str, params: dict[str, str]) -> list[dict[str, str]]:
+            calls.append((sql, params))
+            return []
+
+        db_client = MagicMock()
+        db_client.table_exists.return_value = True
+        db_client.engine.execute_parameterized_query.side_effect = execute
+
+        found = LoadRawLogsStep()._already_loaded_source_files(db_client, keys)
+
+        assert found == set()
+        assert len(calls) == 2
+        seen: list[str] = []
+        for sql, params in calls:
+            assert "DISTINCT" not in sql.upper()
+            assert "WHERE" in sql and "IN (" in sql
+            seen.extend(params.values())
+        assert seen == keys
 
 
 class TestPromoteWarningErrorLogsStep:
@@ -225,6 +359,33 @@ class TestPromoteWarningErrorLogsStep:
         assert len(saved_frames) == 1
         assert saved_frames[0].height == 2
         assert set(saved_frames[0]["log_id"].to_list()) == {"warn-1", "err-1"}
+
+    def test_sql_filters_levels_before_the_anti_join(self) -> None:
+        captured: list[str] = []
+
+        def execute(sql: str, params: dict[str, object]) -> list[dict[str, str]]:
+            del params
+            captured.append(sql)
+            if "'INFO'" in sql:
+                return [
+                    {"log_id": "info-1", "level": "INFO"},
+                    {"log_id": "warn-1", "level": "WARNING"},
+                ]
+            if all(level in sql for level in ("WARNING", "ERROR", "CRITICAL")):
+                return [{"log_id": "warn-1", "level": "WARNING"}]
+            return [{"log_id": "info-1", "level": "INFO"}]
+
+        db_client = MagicMock()
+        db_client.table_exists.return_value = True
+        db_client.engine.execute_parameterized_query.side_effect = execute
+
+        frame = PromoteWarningErrorLogsStep()._load_records(db_client, PipelineContext())
+
+        sql = captured[0]
+        where_sql = sql.split("WHERE", 1)[1]
+        assert where_sql.index(quote_ident("level")) < where_sql.index("NOT EXISTS")
+        assert "'INFO'" not in sql
+        assert frame["level"].to_list() == ["WARNING"]
 
 
 class TestDeleteOldS3LogFilesStep:
