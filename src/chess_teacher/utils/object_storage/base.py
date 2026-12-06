@@ -97,3 +97,8 @@ class ObjectStorage(ABC):
         """Return a time-limited HTTPS URL for reading an object, or ``None`` if unsupported."""
         _ = key, expires_in
         return None
+
+    def presigned_put_url(self, key: str, *, expires_in: int = 3600) -> str | None:
+        """Return a time-limited HTTPS URL for writing an object, or ``None`` if unsupported."""
+        _ = key, expires_in
+        return None

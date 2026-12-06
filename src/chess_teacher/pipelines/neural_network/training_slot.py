@@ -15,6 +15,7 @@ from chess_teacher.utils.general_utils import (
     quote_literal,
 )
 from chess_teacher.utils.logging import get_logger
+from chess_teacher.utils.pipeline_utils.pipeline_helpers import PartialRunError
 from chess_teacher.utils.process_utils import snapshot_host_pressure
 from chess_teacher.utils.table_data_class import TableDataClass
 
@@ -69,7 +70,11 @@ class TrainingSlotRecord(TableDataClass):
         return ()
 
 
-class FitMemoryError(RuntimeError):
+class PartialTrainingError(PartialRunError):
+    """A warranted fit did not finish. The pipeline stores partial and skips the rest."""
+
+
+class FitMemoryError(PartialTrainingError):
     """Starting or continuing a Keras fit would OOM-kill the host."""
 
 

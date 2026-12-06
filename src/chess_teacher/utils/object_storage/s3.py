@@ -341,3 +341,14 @@ class S3ObjectStorage(ObjectStorage):
             )
         except ClientError as e:
             self.logger.log_and_raise(FileError(f"Could not presign {key}: {e}"))
+
+    def presigned_put_url(self, key: str, *, expires_in: int = 3600) -> str | None:
+        full_key = self._full_key(key)
+        try:
+            return self._client.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": self.bucket, "Key": full_key},
+                ExpiresIn=expires_in,
+            )
+        except ClientError as e:
+            self.logger.log_and_raise(FileError(f"Could not presign PUT {key}: {e}"))

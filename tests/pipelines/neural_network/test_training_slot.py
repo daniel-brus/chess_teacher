@@ -14,6 +14,7 @@ from chess_teacher.pipelines.neural_network.scheme_steps import (
 )
 from chess_teacher.pipelines.neural_network.training_slot import (
     DbTrainingSlot,
+    PartialTrainingError,
     TrainingSlotRecord,
     fit_host_has_memory,
     min_fit_mem_available_mb,
@@ -172,10 +173,10 @@ def test_memory_wait_cap_skips_before_slot_wait() -> None:
         memory_wait_seconds=45,
         poll_seconds=30,
     )
-    step.run(MagicMock(), context)  # type: ignore[arg-type]
+    with pytest.raises(PartialTrainingError):
+        step.run(MagicMock(), context)  # type: ignore[arg-type]
     assert sleeps == [30, 15]
     assert scheme.checked == 1
-    assert context.extras[SKIP_KEY] is True
     assert slot.holder is None
     assert slot.acquire_calls == 0
 
@@ -212,10 +213,10 @@ def test_wait_cap_skips_the_round_and_does_not_hold_the_slot() -> None:
         wait_seconds=60,
         poll_seconds=30,
     )
-    step.run(MagicMock(), context)  # type: ignore[arg-type]
+    with pytest.raises(PartialTrainingError):
+        step.run(MagicMock(), context)  # type: ignore[arg-type]
     assert sleeps == [30, 30]
     assert scheme.checked == 1
-    assert context.extras[SKIP_KEY] is True
     assert slot.holder is None
     assert PIPELINE_CLEANUPS_EXTRA not in context.extras
 

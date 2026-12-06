@@ -6,12 +6,15 @@ is what returns the Keras allocation to the host.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import chess
@@ -106,8 +109,86 @@ class PlayWorker:
             bot.close()
 
 
+def _analysis_dict(analysis: Any) -> dict[str, Any] | None:
+    if analysis is None:
+        return None
+    return {
+        "fen_before": analysis.fen_before,
+        "played_uci": analysis.played_uci,
+        "played_san": analysis.played_san,
+        "temperature_used": analysis.temperature_used,
+        "rows": [
+            {
+                "uci": row.uci,
+                "san": row.san,
+                "model_p": row.model_p,
+                "sf_eval_stm": row.sf_eval_stm,
+                "delta_vs_best": row.delta_vs_best,
+                "is_played": row.is_played,
+            }
+            for row in analysis.rows
+        ],
+    }
+
+
+def _serve_json() -> None:
+    """One JSON object per line. Stdout is the protocol. Logs stay on stderr."""
+    from chess_teacher.utils.engine_worker.transfer import download_url
+
+    worker = PlayWorker()
+    try:
+        for line in sys.stdin:
+            if not line.strip():
+                continue
+            message = json.loads(line)
+            op = str(message.get("op") or "")
+            payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
+            try:
+                if op == "shutdown":
+                    _reply(True, {})
+                    return
+                result = _json_op(worker, op, payload, download_url)
+                _reply(True, result)
+            except Exception as exc:
+                _reply(False, error=f"{type(exc).__name__}: {exc}")
+    finally:
+        worker.close()
+
+
+def _json_op(
+    worker: PlayWorker, op: str, payload: dict[str, Any], download_url: Any
+) -> dict[str, Any]:
+    if op == "load_model":
+        persistent = Path(tempfile.mkdtemp(prefix="engine-play-model-")) / "model.keras"
+        download_url(str(payload["model_url"]), persistent)
+        return worker.load(
+            model_uri=str(persistent),
+            version=payload.get("version"),
+            display_name=payload.get("display_name"),
+            temperature=float(payload.get("temperature") or 0.0),
+        )
+    if op == "choose_move":
+        board = chess.Board(str(payload["start_fen"]))
+        for uci in payload.get("moves") or []:
+            board.push_uci(str(uci))
+        chosen = worker.choose_move(board=board)
+        return {"uci": chosen["uci"], "analysis": _analysis_dict(chosen.get("analysis"))}
+    if op == "unload_model":
+        worker.close()
+        return {}
+    raise ValueError(f"unknown play op {op}")
+
+
+def _reply(ok: bool, result: dict[str, Any] | None = None, *, error: str | None = None) -> None:
+    sys.stdout.write(json.dumps({"ok": ok, "result": result, "error": error}) + "\n")
+    sys.stdout.flush()
+
+
 def main() -> None:
     """Serve load and choose_move until the parent asks the process to exit."""
+    if "--json" in sys.argv:
+        _serve_json()
+        return
     _arm_parent_death()
     protocol_out = sys.stdout.buffer
     sys.stdout = sys.stderr

@@ -29,6 +29,7 @@ from chess_teacher.utils.object_storage.base import ObjectStorage
 from chess_teacher.utils.object_storage.factory import get_raw_storage
 from chess_teacher.utils.object_storage.health import check_raw_storage_health
 from chess_teacher.utils.pipeline_utils.pipeline_helpers import (
+    PartialRunError,
     PipelineResult,
     PipelineRunResult,
     PipelineRunStepResult,
@@ -226,6 +227,7 @@ class PipelineStep(ABC):
             started_at=started_at,
             finished_at=finished_at,
             error_message=str(last_error),
+            partial_run=isinstance(last_error, PartialRunError),
         )
 
 
@@ -308,7 +310,15 @@ class Pipeline:
 
                 # self.context.progress_pop()
                 if step_result.result == PipelineResult.FAILURE:
-                    if step.critical:
+                    if step_result.partial_run:
+                        self.logger.warning(
+                            f"[Pipeline:{self.name}] Step '{step.name}' did not finish. "
+                            "The run is partial. Skipping later steps that do not run after failure."
+                        )
+                        if pipeline_result != PipelineResult.FAILURE:
+                            pipeline_result = PipelineResult.PARTIAL
+                        skip_until_flagged = True
+                    elif step.critical:
                         self.logger.error(
                             f"[Pipeline:{self.name}] Critical step '{step.name}' failed. "
                             "Skipping later steps that do not run after failure."
