@@ -20,6 +20,7 @@ from chess_teacher.utils.engine_worker.errors import (
     EngineWorkerRejectedError,
     EngineWorkerUnreachableError,
 )
+from chess_teacher.utils.engine_worker.transfer import require_http_url
 from chess_teacher.utils.env_utils import get_optional_env_variable
 
 ENGINE_WORKER_URL_ENV = "ENGINE_WORKER_URL"
@@ -176,7 +177,7 @@ class EngineWorkerClient:
             raise EngineWorkerUnreachableError("ENGINE_WORKER_URL is empty")
         data = None if payload is None else json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(
-            f"{self._base}{path}",
+            require_http_url(f"{self._base}{path}"),
             data=data,
             method=method,
             headers={
@@ -186,7 +187,7 @@ class EngineWorkerClient:
             },
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
                 raw = response.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")

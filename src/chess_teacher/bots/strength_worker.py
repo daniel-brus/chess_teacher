@@ -7,10 +7,11 @@ import sys
 import tempfile
 from pathlib import Path
 
+from chess_teacher.bots.arena import FinishedGame
 from chess_teacher.utils.engine_worker.transfer import download_url
 
 
-def _game(game: object) -> dict:
+def _game(game: FinishedGame) -> dict[str, object]:
     return {
         "white_id": game.white_id,
         "black_id": game.black_id,

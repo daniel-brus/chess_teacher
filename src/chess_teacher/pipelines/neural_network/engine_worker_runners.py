@@ -36,14 +36,14 @@ def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
             upload_put(str(payload["model_put_url"]), model_path.read_bytes())
             return {"metrics": _jsonable(fitted.get("metrics"))}
         if op == "score":
-            model_path = _optional_download(payload.get("model_url"), root / "model.keras")
-            parent_path = _optional_download(payload.get("parent_url"), root / "parent.keras")
-            if model_path is None:
+            score_model = _optional_download(payload.get("model_url"), root / "model.keras")
+            score_parent = _optional_download(payload.get("parent_url"), root / "parent.keras")
+            if score_model is None:
                 raise ValueError("score requires model_url")
             scored = process.call(
                 "score",
-                model_path=model_path,
-                parent_weights_path=parent_path,
+                model_path=score_model,
+                parent_weights_path=score_parent,
                 datums=datums,
             )
             return {

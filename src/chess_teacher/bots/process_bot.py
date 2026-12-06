@@ -128,7 +128,7 @@ class ProcessNeuralBot(ChessBot):
         process = self._process
         if process is None or self._closed:
             raise StepProcessError("play worker is not running")
-        result: Any = process.call("choose_move", board=board)
+        result = process.call("choose_move", board=board)
         if not isinstance(result, dict):
             raise StepProcessError("choose_move returned an invalid response")
         uci = result.get("uci")
