@@ -3,9 +3,12 @@
 	k8s_check k8s_ensure streamlit_k3d dev_k3d_up
 
 # Use Docker Desktop explicitly (stable context for Compose and k3d).
+# Project name matches the primary chess_teacher checkout so both trees share
+# the same Postgres/MinIO/Redis containers (pair with storage/ junctions).
 DOCKER_CONTEXT = desktop-linux
 K3D_CLUSTER = chess-teacher
-COMPOSE = docker --context $(DOCKER_CONTEXT) compose
+COMPOSE_PROJECT_NAME = chess-teacher
+COMPOSE = docker --context $(DOCKER_CONTEXT) compose -p $(COMPOSE_PROJECT_NAME)
 COMPOSE_INFRA = $(COMPOSE) -f docker-compose.infra.yml
 COMPOSE_ALL = $(COMPOSE) -f docker-compose.infra.yml -f docker-compose.yml
 

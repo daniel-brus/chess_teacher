@@ -6,6 +6,7 @@ Set-Location $Root
 
 $DopplerProject = "chess-teacher"
 $DopplerConfig = "dev_local"
+$ComposeProject = "chess-teacher"
 $composeInfra = Join-Path $Root "docker-compose.infra.yml"
 
 # Compose re-parses the file on every `ps` and warns on unset ${VAR}s. Run via
@@ -20,7 +21,7 @@ function Invoke-InfraComposePs {
     try {
         # stdout flows to the caller; do not return LASTEXITCODE (that would replace it).
         & doppler run --project $DopplerProject --config $DopplerConfig -- `
-            docker --context desktop-linux compose -f $composeInfra @ComposeArgs 2>$null
+            docker --context desktop-linux compose -p $ComposeProject -f $composeInfra @ComposeArgs 2>$null
     } finally {
         $ErrorActionPreference = $prevPref
     }

@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $Project = "chess-teacher"
+$ComposeProject = "chess-teacher"
 $ProdConfig = "prod"
 $LocalConfig = "dev_local"
 $PostgresClientImage = "postgres:17"
@@ -87,7 +88,7 @@ function Invoke-LocalCompose {
     $ErrorActionPreference = "Continue"
     try {
         & doppler run --project $Project --config $LocalConfig -- `
-            docker --context desktop-linux compose -f $ComposeInfra @ComposeArgs
+            docker --context desktop-linux compose -p $ComposeProject -f $ComposeInfra @ComposeArgs
     } finally {
         $ErrorActionPreference = $prevPref
     }
