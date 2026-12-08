@@ -76,20 +76,33 @@ function Invoke-PostgresClient {
     }
 }
 
+# Compose re-parses the file and needs ${POSTGRES_*}/${S3_*} — inject via Doppler
+# (same as make dev_infra). Continue so native stderr cannot trip Stop.
+function Invoke-LocalCompose {
+    param(
+        [Parameter(Mandatory = $true)][string]$ComposeInfra,
+        [Parameter(Mandatory = $true)][string[]]$ComposeArgs
+    )
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        & doppler run --project $Project --config $LocalConfig -- `
+            docker --context desktop-linux compose -f $ComposeInfra @ComposeArgs
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+}
+
 function Test-PostgresRole {
     param(
         [Parameter(Mandatory = $true)][string]$ComposeInfra,
         [Parameter(Mandatory = $true)][string]$User
     )
-    $prevPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        & docker --context desktop-linux compose -f $ComposeInfra exec -T postgres `
-            psql -U $User -d postgres -tAc "SELECT 1" 2>&1 | Out-Null
-        return ($LASTEXITCODE -eq 0)
-    } finally {
-        $ErrorActionPreference = $prevPref
-    }
+    $null = Invoke-LocalCompose -ComposeInfra $ComposeInfra -ComposeArgs @(
+        "exec", "-T", "postgres",
+        "psql", "-U", $User, "-d", "postgres", "-tAc", "SELECT 1"
+    )
+    return ($LASTEXITCODE -eq 0)
 }
 
 function Get-PostgresAdminUser {
@@ -126,22 +139,24 @@ function Ensure-PostgresAppUser {
         return
     }
     $escapedPassword = $AppPassword.Replace("'", "''")
-    $prevPref = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $exists = (& docker --context desktop-linux compose -f $ComposeInfra exec -T postgres `
-            psql -U $AdminUser -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$AppUser'" 2>&1).Trim()
-    } finally {
-        $ErrorActionPreference = $prevPref
-    }
+    $existsRaw = Invoke-LocalCompose -ComposeInfra $ComposeInfra -ComposeArgs @(
+        "exec", "-T", "postgres",
+        "psql", "-U", $AdminUser, "-d", "postgres", "-tAc",
+        "SELECT 1 FROM pg_roles WHERE rolname = '$AppUser'"
+    )
+    $exists = ("$existsRaw").Trim()
     if ($exists -ne "1") {
-        & docker --context desktop-linux compose -f $ComposeInfra exec -T postgres `
-            psql -U $AdminUser -d postgres -v ON_ERROR_STOP=1 -c `
+        Invoke-LocalCompose -ComposeInfra $ComposeInfra -ComposeArgs @(
+            "exec", "-T", "postgres",
+            "psql", "-U", $AdminUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
             "CREATE ROLE $AppUser WITH LOGIN SUPERUSER CREATEDB PASSWORD '$escapedPassword';"
+        )
     } else {
-        & docker --context desktop-linux compose -f $ComposeInfra exec -T postgres `
-            psql -U $AdminUser -d postgres -v ON_ERROR_STOP=1 -c `
+        Invoke-LocalCompose -ComposeInfra $ComposeInfra -ComposeArgs @(
+            "exec", "-T", "postgres",
+            "psql", "-U", $AdminUser, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
             "ALTER ROLE $AppUser WITH LOGIN SUPERUSER CREATEDB PASSWORD '$escapedPassword';"
+        )
     }
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to ensure Postgres role '$AppUser'"
@@ -215,11 +230,13 @@ if ($adminUser -ne $localUser) {
     Write-Host "Local volume admin is '$adminUser' (Doppler user is '$localUser'); ensuring app role exists." -ForegroundColor Yellow
     Ensure-PostgresAppUser -ComposeInfra $composeInfra -AdminUser $adminUser -AppUser $localUser -AppPassword $localPassword
 }
-& docker --context desktop-linux compose -f $composeInfra exec -T postgres `
-    dropdb -U $adminUser --if-exists $localDb
+Invoke-LocalCompose -ComposeInfra $composeInfra -ComposeArgs @(
+    "exec", "-T", "postgres", "dropdb", "-U", $adminUser, "--if-exists", $localDb
+)
 if ($LASTEXITCODE -ne 0) { throw "dropdb failed" }
-& docker --context desktop-linux compose -f $composeInfra exec -T postgres `
-    createdb -U $adminUser $localDb
+Invoke-LocalCompose -ComposeInfra $composeInfra -ComposeArgs @(
+    "exec", "-T", "postgres", "createdb", "-U", $adminUser, $localDb
+)
 if ($LASTEXITCODE -ne 0) { throw "createdb failed" }
 
 Write-Host ""

@@ -34,8 +34,8 @@ docker_check:
 dev_infra: docker_check doppler_check
 	$(DOPPLER_RUN_LOCAL) $(COMPOSE_INFRA) up -d
 
-dev_down: docker_check
-	-$(COMPOSE_ALL) down
+dev_down: docker_check doppler_check
+	-$(DOPPLER_RUN_LOCAL) $(COMPOSE_ALL) down
 
 dev_bootstrap: docker_check doppler_check
 	powershell -ExecutionPolicy Bypass -File scripts/dev/bootstrap_local.ps1
