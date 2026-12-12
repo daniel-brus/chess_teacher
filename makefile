@@ -1,11 +1,14 @@
 .PHONY: streamlit streamlit_fg streamlit_docker streamlit_secrets docker_check doppler_check \
 	dev_infra dev_down dev_bootstrap dev_sync_cloud dev_bootstrap_schema \
-	k8s_check k8s_ensure streamlit_k3d dev_k3d_up
+	k8s_check k8s_ensure streamlit_k3d dev_k3d_up engine_proxy
 
 # Use Docker Desktop explicitly (stable context for Compose and k3d).
+# Project name matches the primary chess_teacher checkout so both trees share
+# the same Postgres/MinIO/Redis containers (pair with storage/ junctions).
 DOCKER_CONTEXT = desktop-linux
 K3D_CLUSTER = chess-teacher
-COMPOSE = docker --context $(DOCKER_CONTEXT) compose
+COMPOSE_PROJECT_NAME = chess-teacher
+COMPOSE = docker --context $(DOCKER_CONTEXT) compose -p $(COMPOSE_PROJECT_NAME)
 COMPOSE_INFRA = $(COMPOSE) -f docker-compose.infra.yml
 COMPOSE_ALL = $(COMPOSE) -f docker-compose.infra.yml -f docker-compose.yml
 
@@ -34,8 +37,8 @@ docker_check:
 dev_infra: docker_check doppler_check
 	$(DOPPLER_RUN_LOCAL) $(COMPOSE_INFRA) up -d
 
-dev_down: docker_check
-	-$(COMPOSE_ALL) down
+dev_down: docker_check doppler_check
+	-$(DOPPLER_RUN_LOCAL) $(COMPOSE_ALL) down
 
 dev_bootstrap: docker_check doppler_check
 	powershell -ExecutionPolicy Bypass -File scripts/dev/bootstrap_local.ps1
@@ -63,3 +66,11 @@ dev_k3d_up: dev_bootstrap k8s_ensure
 # Local k3d Streamlit: healthy Compose infra + k3d cluster + apply manifests + port-forward.
 streamlit_k3d: dev_k3d_up
 	powershell -ExecutionPolicy Bypass -File scripts/dev/streamlit_k3d.ps1
+
+# Forward k3d HTTP to the engine laptop over Tailscale. This process does not
+# survive a reboot of this PC. Opening the Tailscale app finishes startup;
+# the Windows service alone can stay in "NoState" until the app is running.
+# Stdlib only, so this uses the Windows Python launcher rather than .venv.
+engine_proxy:
+	-cmd /c start "" "C:\Program Files\Tailscale\tailscale-ipn.exe"
+	cmd /c start "Engine worker proxy" cmd /k "cd /d $(CURDIR) && py -3 scripts/dev/engine_worker_proxy.py"
