@@ -7,10 +7,12 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import threading
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from chess_teacher.pipelines.neural_network.engine_worker_log import engine_log_sink
 from chess_teacher.utils.engine_worker.transfer import download_url, upload_put
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.pipeline_utils.step_process import StepProcess
@@ -24,6 +26,14 @@ _PLAY: subprocess.Popen[str] | None = None
 def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
     """Download the pickle and weights, run ``tf_worker``, PUT the new model."""
     process = _train_process()
+    process.set_stderr_listener(engine_log_sink.get())
+    try:
+        return _train(op, payload, process)
+    finally:
+        process.set_stderr_listener(None)
+
+
+def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="engine-train-") as tmp:
         root = Path(tmp)
         batch_path = root / "batch.pkl"
@@ -107,7 +117,10 @@ play_runner.close = play_runner_close  # type: ignore[attr-defined]
 def _train_process() -> StepProcess:
     global _TRAIN
     if _TRAIN is None or not _TRAIN.running:
-        _TRAIN = StepProcess("chess_teacher.pipelines.neural_network.tf_worker")
+        _TRAIN = StepProcess(
+            "chess_teacher.pipelines.neural_network.tf_worker",
+            capture_stderr=True,
+        )
         _TRAIN.start()
     return _TRAIN
 
@@ -132,19 +145,46 @@ def _optional_download(url: object, dest: Path) -> Path | None:
 
 
 def _run_module(module: str, payload: dict[str, Any], *, timeout: float) -> Any:
-    completed = subprocess.run(
+    sink = engine_log_sink.get()
+    process = subprocess.Popen(
         [sys.executable, "-m", module],
-        input=json.dumps(payload),
-        capture_output=True,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
-        timeout=timeout,
-        check=False,
     )
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout or module).strip()
+    if process.stdin is None or process.stdout is None or process.stderr is None:
+        raise RuntimeError(f"{module} pipes are closed")
+    stderr_lines: list[str] = []
+
+    def _read_stderr() -> None:
+        assert process.stderr is not None
+        for raw in iter(process.stderr.readline, ""):
+            text = raw.rstrip("\r\n")
+            if not text:
+                continue
+            stderr_lines.append(text)
+            if sink is not None:
+                sink(text)
+
+    reader = threading.Thread(target=_read_stderr, name="engine-stderr", daemon=True)
+    reader.start()
+    process.stdin.write(json.dumps(payload))
+    process.stdin.close()
+    try:
+        stdout = process.stdout.read()
+        returncode = process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+        reader.join(timeout=1)
+        raise RuntimeError(f"{module} timed out") from None
+    reader.join(timeout=1)
+    if returncode != 0:
+        detail = ("\n".join(stderr_lines) or stdout or module).strip()
         raise RuntimeError(detail[-2000:])
     try:
-        return json.loads(completed.stdout)
+        return json.loads(stdout)
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"{module} returned invalid JSON") from exc
 
