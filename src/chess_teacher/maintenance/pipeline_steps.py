@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from datetime import date, timedelta
 
 import polars as pl
@@ -10,15 +12,15 @@ from chess_teacher.maintenance.dataclasses import (
     WarningErrorLog,
 )
 from chess_teacher.maintenance.transformations import (
-    AggregateExceptionHourlyTransformation,
-    AggregateLogLevelHourlyTransformation,
+    NO_EXC_TYPE_LABEL,
+    WARNING_ERROR_LEVELS,
     FilterWarningErrorLevelsTransformation,
     ParseLogTimestampColumnsTransformation,
 )
 from chess_teacher.utils.cache_utils import invalidate_admin_log_aggregates_cache
-from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
+from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy, _rows_to_polars_dataframe
 from chess_teacher.utils.files.file_utils import FileType
-from chess_teacher.utils.general_utils import get_current_datetime
+from chess_teacher.utils.general_utils import get_current_datetime, quote_ident, quote_literal
 from chess_teacher.utils.metadata_utils import TableMetadata
 from chess_teacher.utils.object_storage.base import ObjectStorage
 from chess_teacher.utils.object_storage.factory import get_raw_storage
@@ -29,7 +31,6 @@ from chess_teacher.utils.pipeline_utils.pipeline_base import (
 )
 from chess_teacher.utils.pipeline_utils.pipeline_steps import (
     LoadingStrategy,
-    LoadToDatabaseStep,
     StorageToTableStep,
     TransformStep,
 )
@@ -42,6 +43,42 @@ _RAW_LOG_RETENTION = timedelta(days=30)
 _WARNING_ERROR_LOG_RETENTION = timedelta(days=365)
 _S3_LOG_RETENTION = timedelta(days=30)
 _LOG_AGGREGATION_WINDOW = timedelta(days=7)
+_ALREADY_LOADED_CHUNK_SIZE = 500
+
+
+class LogSegmentLoadError(ValueError):
+    """One or more log segments failed. Non-retryable so a partial ingest is not replayed."""
+
+
+def _hour_bucket_sql(column: str = "ts") -> str:
+    ident = quote_ident(column)
+    return f"(date_trunc('hour', {ident} AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')"
+
+
+def _warning_error_level_sql(column_prefix: str) -> str:
+    column = f"{column_prefix}{quote_ident('level')}"
+    levels = ", ".join(quote_literal(level) for level in sorted(WARNING_ERROR_LEVELS))
+    return f"{column} IN ({levels})"
+
+
+def _load_grouped_frame(
+    step: AggregateLogLevelHourlyStep | AggregateExceptionHourlyStep,
+    db_client: DatabaseClient,
+    context: PipelineContext,
+    *,
+    window_label: str,
+) -> pl.DataFrame:
+    source = step.source_table_metadata.qualified_name_sql()
+    if not db_client.table_exists(step.source_table_metadata):
+        step.logger.warning(
+            f"[{step.name}] Source table {source} does not exist; using empty frame."
+        )
+        return pl.DataFrame()
+    window_start = get_current_datetime() - _LOG_AGGREGATION_WINDOW
+    context.progress_update(f"Reading {window_label} since {window_start.isoformat()}...")
+    sql = step.aggregation_sql(window_start.isoformat())
+    rows = db_client.engine.execute_parameterized_query(sql, {})
+    return _rows_to_polars_dataframe(rows, step.table_metadata)
 
 
 class DeleteOldRecordsStep(PipelineStep):
@@ -80,10 +117,9 @@ class DeleteOldRecordsStep(PipelineStep):
 class LoadRawLogsStep(StorageToTableStep):
     """Load shipped JSON-lines log segments from object storage into logs.raw_logs.
 
-    Segments under ``closed/`` are pending ingest. After a successful DB load they
-    move to ``processed/`` so the next nightly run does not re-download the backlog
-    (Backblaze Class B / download transactions). Retention cleanup lives in
-    :class:`DeleteOldS3LogFilesStep`.
+    Segments under ``closed/`` are pending ingest. Each new key is downloaded,
+    transformed, and inserted on its own, then moved to ``processed/`` before the
+    next file is opened. Retention cleanup lives in :class:`DeleteOldS3LogFilesStep`.
     """
 
     CLOSED_LOG_STORAGE_PREFIX = log_paths.CLOSED_LOG_STORAGE_PREFIX
@@ -131,24 +167,89 @@ class LoadRawLogsStep(StorageToTableStep):
         return log_paths.parse_closed_log_hostname(source_file)
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
-        """Load into DB, then move successfully ingested segments to ``processed/``."""
+        """Insert each new segment, then move that key to ``processed/``.
+
+        A bad segment is quarantined and the loop continues. When any segment
+        failed, raise after the loop so the step result is a failure and the
+        successful files stay stored.
+        """
         self._resolve_storage_paths(db_client, context)
         self._loaded_keys = []
-        try:
-            LoadToDatabaseStep.run(self, db_client, context)
-            self._move_keys_to_processed(self._loaded_keys, context)
-        except Exception:
-            self._quarantine_keys(self._loaded_keys)
-            raise
+        db_client.ensure_metadata(self.table_metadata)
+        storage = self._get_storage()
+        keys = storage.list_keys(
+            self.storage_path,
+            recursive=self.recursive,
+            suffix=self.LOG_FILE_SUFFIX,
+            glob_pattern=self.glob_pattern,
+        )
+        if not keys:
+            self.logger.warning(
+                f"[{self.name}] No objects found at {self.storage_path} "
+                f"(recursive={self.recursive}, suffix=.{self.LOG_FILE_SUFFIX})."
+            )
+            context.progress_pop()
+            context.progress_warning("No log files found to load.")
+            return
 
-    def _already_loaded_source_files(self, db_client: DatabaseClient) -> set[str]:
-        """Return ``source_file`` values already present in ``logs.raw_logs``."""
+        already_loaded = self._already_loaded_source_files(db_client, keys)
+        stale_keys = [key for key in keys if key in already_loaded]
+        if stale_keys:
+            self._move_keys_to_processed(stale_keys, context)
+            keys = [key for key in keys if key not in already_loaded]
+        if not keys:
+            context.progress_pop()
+            context.progress_success("No new log files to load.")
+            return
+
+        file_total = len(keys)
+        context.progress_update(
+            f"Found {file_total} new log file{'s' if file_total != 1 else ''} to load."
+        )
+        failures: list[str] = []
+        for file_index, key in enumerate(keys, start=1):
+            context.progress_update(f"Loading log file {file_index}/{file_total}...")
+            self.logger.info(f"[{self.name}] Loading {key}.")
+            try:
+                frame = self._frame_for_key(storage, key)
+                self._process_loaded_frame(db_client, context, frame)
+            except Exception as exc:
+                self.logger.warning(f"[{self.name}] Failed to load {key}: {exc}")
+                self._quarantine_keys([key])
+                failures.append(f"{key}: {exc}")
+                continue
+            self._loaded_keys.append(key)
+            context.loaded_storage_keys.append(key)
+            self._move_keys_to_processed([key], context)
+
+        loaded = len(self._loaded_keys)
+        self.logger.info(
+            f"[{self.name}] Inserted {loaded}/{file_total} log file"
+            f"{'s' if file_total != 1 else ''}."
+        )
+        if failures:
+            raise LogSegmentLoadError(
+                f"Failed to load {len(failures)} log segment(s): " + "; ".join(failures)
+            )
+
+    def _already_loaded_source_files(self, db_client: DatabaseClient, keys: list[str]) -> set[str]:
+        """Return which of ``keys`` are already present in ``logs.raw_logs``."""
+        if not keys:
+            return set()
         meta = RawLog.get_metadata()
         if not db_client.table_exists(meta):
             return set()
-        sql = f"SELECT DISTINCT source_file FROM {meta.qualified_name_sql()};"
-        rows = db_client.engine.execute_parameterized_query(sql, {})
-        return {row["source_file"] for row in rows if row.get("source_file")}
+        found: set[str] = set()
+        table = meta.qualified_name_sql()
+        chunk_size = _ALREADY_LOADED_CHUNK_SIZE
+        for offset in range(0, len(keys), chunk_size):
+            chunk = keys[offset : offset + chunk_size]
+            placeholders = ", ".join(f":source_file_{index}" for index in range(len(chunk)))
+            sql = f"SELECT source_file FROM {table} WHERE source_file IN ({placeholders})"
+            params = {f"source_file_{index}": key for index, key in enumerate(chunk)}
+            rows = db_client.engine.execute_parameterized_query(sql, params)
+            found.update(row["source_file"] for row in rows if row.get("source_file"))
+        return found
 
     def _move_keys_to_processed(self, keys: list[str], context: PipelineContext) -> None:
         if not keys:
@@ -174,71 +275,21 @@ class LoadRawLogsStep(StorageToTableStep):
                 f"{self.PROCESSED_LOG_STORAGE_PREFIX}."
             )
 
+    def _frame_for_key(self, storage: ObjectStorage, key: str) -> pl.DataFrame:
+        """Download one segment. Records are not kept after this frame is saved."""
+        file_records = self.file_loader.load_key(storage, key)
+        self.logger.info(f"[{self.name}] Loaded {len(file_records)} records from {key}.")
+        if not file_records:
+            return pl.DataFrame()
+        ingestion_ts = get_current_datetime()
+        for record in file_records:
+            record["_source_file"] = key
+            record["_ingestion_ts"] = ingestion_ts
+        return pl.DataFrame(file_records)
+
     def _load_records(self, db_client: DatabaseClient, context: PipelineContext) -> pl.DataFrame:
-        storage = self._get_storage()
-        keys = storage.list_keys(
-            self.storage_path,
-            recursive=self.recursive,
-            suffix=self.LOG_FILE_SUFFIX,
-            glob_pattern=self.glob_pattern,
-        )
-
-        if not keys:
-            self.logger.warning(
-                f"[{self.name}] No objects found at {self.storage_path} "
-                f"(recursive={self.recursive}, suffix=.{self.LOG_FILE_SUFFIX})."
-            )
-            context.progress_pop()
-            context.progress_warning("No log files found to load.")
-            return pl.DataFrame()
-
-        already_loaded = self._already_loaded_source_files(db_client)
-        stale_keys = [key for key in keys if key in already_loaded]
-        if stale_keys:
-            # Archive without downloading — avoids thousands of Class B GETs each night.
-            self._move_keys_to_processed(stale_keys, context)
-            keys = [key for key in keys if key not in already_loaded]
-
-        if not keys:
-            context.progress_pop()
-            context.progress_success("No new log files to load.")
-            return pl.DataFrame()
-
-        file_total = len(keys)
-        context.progress_update(
-            f"Found {file_total} new log file{'s' if file_total != 1 else ''} to load."
-        )
-        records: list[dict] = []
-        for file_index, key in enumerate(keys, start=1):
-            context.progress_update(f"Loading log file {file_index}/{file_total}...")
-            self.logger.info(f"[{self.name}] Loading {key}.")
-            try:
-                file_records = self.file_loader.load_key(storage, key)
-            except Exception as e:
-                self.logger.warning(f"[{self.name}] Failed to load {key}: {e}")
-                self._quarantine_keys([key])
-                continue
-            self.logger.info(f"[{self.name}] Loaded {len(file_records)} records from {key}.")
-
-            try:
-                ingestion_ts = get_current_datetime()
-                for record in file_records:
-                    record["_source_file"] = key
-                    record["_ingestion_ts"] = ingestion_ts
-                records.extend(file_records)
-                self._loaded_keys.append(key)
-                context.loaded_storage_keys.append(key)
-            except Exception as e:
-                self.logger.warning(f"[{self.name}] Failed to add metadata to {key}: {e}")
-                self._quarantine_keys([key])
-
-        self.logger.info(f"[{self.name}] Loaded {len(records)} records from {len(keys)} keys.")
-        context.progress_update(
-            f"Loaded {len(records)} log record{'s' if len(records) != 1 else ''}. "
-            f"Processed {len(self._loaded_keys)}/{len(keys)} file"
-            f"{'s' if len(self._loaded_keys) != 1 else ''} successfully."
-        )
-        return pl.DataFrame(records)
+        del db_client, context
+        raise LogSegmentLoadError("LoadRawLogsStep inserts one segment at a time; call run().")
 
 
 class PromoteWarningErrorLogsStep(TransformStep):
@@ -254,6 +305,9 @@ class PromoteWarningErrorLogsStep(TransformStep):
             loading_strategy=LoadingStrategy.INSERT_IGNORE,
         )
 
+    def _extra_source_where(self, column_prefix: str) -> str | None:
+        return _warning_error_level_sql(column_prefix)
+
 
 class AggregateLogLevelHourlyStep(TransformStep):
     """Aggregate raw_logs from the last 7 days into hourly level counts."""
@@ -264,9 +318,27 @@ class AggregateLogLevelHourlyStep(TransformStep):
             source_data_class=RawLog,
             target_data_class=LogLevelHourlyCount,
             on=None,
-            transformations=[AggregateLogLevelHourlyTransformation()],
+            transformations=[],
             loading_strategy=LoadingStrategy.MERGE,
             merge_strategy=MergeStrategy.upsert(),
+        )
+
+    def aggregation_sql(self, window_start_iso: str) -> str:
+        """Group the small columns in SQL. ``msg`` and ``traceback`` stay in the table."""
+        source = self.source_table_metadata.qualified_name_sql()
+        hostname = log_paths.log_source_hostname_sql(quote_ident("source_file"))
+        bucket = _hour_bucket_sql()
+        return (
+            "SELECT "
+            f"{bucket} AS {quote_ident('bucket_start')}, "
+            f"{quote_ident('environment')}, "
+            f"{quote_ident('level')}, "
+            f"{quote_ident('logger')}, "
+            f"{hostname} AS {quote_ident('hostname')}, "
+            f"COUNT(*)::integer AS {quote_ident('log_count')} "
+            f"FROM {source} "
+            f"WHERE {quote_ident('ts')} >= {quote_literal(window_start_iso)} "
+            "GROUP BY 1, 2, 3, 4, 5"
         )
 
     def _load_records(
@@ -277,20 +349,11 @@ class AggregateLogLevelHourlyStep(TransformStep):
         after_key: str | None = None,
     ) -> pl.DataFrame:
         del after_key
-        source = self.source_table_metadata.qualified_name_sql()
-        if not db_client.table_exists(self.source_table_metadata):
-            self.logger.warning(
-                f"[{self.name}] Source table {source} does not exist; using empty frame."
-            )
-            return pl.DataFrame()
-        window_start = get_current_datetime() - _LOG_AGGREGATION_WINDOW
-        where = f"ts >= '{window_start.isoformat()}'"
-        context.progress_update(f"Reading raw logs since {window_start.isoformat()}...")
-        return db_client.read(
-            self.source_table_metadata,
-            columns=self.source_columns,
-            where=where,
-            as_polars=True,
+        return _load_grouped_frame(
+            self,
+            db_client,
+            context,
+            window_label="raw logs",
         )
 
 
@@ -303,9 +366,27 @@ class AggregateExceptionHourlyStep(TransformStep):
             source_data_class=WarningErrorLog,
             target_data_class=ExceptionHourlyCount,
             on=None,
-            transformations=[AggregateExceptionHourlyTransformation()],
+            transformations=[],
             loading_strategy=LoadingStrategy.MERGE,
             merge_strategy=MergeStrategy.upsert(),
+        )
+
+    def aggregation_sql(self, window_start_iso: str) -> str:
+        """Group warning/error rows in SQL. ``msg`` and ``traceback`` are not selected."""
+        source = self.source_table_metadata.qualified_name_sql()
+        bucket = _hour_bucket_sql()
+        exc_type = f"COALESCE({quote_ident('exc_type')}, {quote_literal(NO_EXC_TYPE_LABEL)})"
+        return (
+            "SELECT "
+            f"{bucket} AS {quote_ident('bucket_start')}, "
+            f"{quote_ident('environment')}, "
+            f"{quote_ident('level')}, "
+            f"{exc_type} AS {quote_ident('exc_type')}, "
+            f"COUNT(*)::integer AS {quote_ident('exception_count')} "
+            f"FROM {source} "
+            f"WHERE {quote_ident('ts')} >= {quote_literal(window_start_iso)} "
+            f"AND {_warning_error_level_sql('')} "
+            "GROUP BY 1, 2, 3, 4"
         )
 
     def _load_records(
@@ -316,20 +397,11 @@ class AggregateExceptionHourlyStep(TransformStep):
         after_key: str | None = None,
     ) -> pl.DataFrame:
         del after_key
-        source = self.source_table_metadata.qualified_name_sql()
-        if not db_client.table_exists(self.source_table_metadata):
-            self.logger.warning(
-                f"[{self.name}] Source table {source} does not exist; using empty frame."
-            )
-            return pl.DataFrame()
-        window_start = get_current_datetime() - _LOG_AGGREGATION_WINDOW
-        where = f"ts >= '{window_start.isoformat()}'"
-        context.progress_update(f"Reading warning/error logs since {window_start.isoformat()}...")
-        return db_client.read(
-            self.source_table_metadata,
-            columns=self.source_columns,
-            where=where,
-            as_polars=True,
+        return _load_grouped_frame(
+            self,
+            db_client,
+            context,
+            window_label="warning/error logs",
         )
 
 

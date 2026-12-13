@@ -25,9 +25,11 @@ from chess_teacher.pipelines.neural_network.training_slot import (
     TRAINING_SLOT_POLL_SECONDS,
     TRAINING_SLOT_WAIT_LIMIT,
     DbTrainingSlot,
+    PartialTrainingError,
     pipeline_host_has_memory,
 )
 from chess_teacher.utils.db.client import DatabaseClient
+from chess_teacher.utils.engine_worker.client import engine_worker_enabled
 from chess_teacher.utils.general_utils import get_current_datetime
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.pipeline_utils.pipeline_base import (
@@ -40,6 +42,13 @@ from chess_teacher.utils.pipeline_utils.step_process import StepProcess
 logger = get_logger()
 
 SKIP_KEY = "model_run_skip"
+
+
+def _memory_available_for_path() -> bool:
+    """Remote fits do not load Keras on this host, so the 1500 MB gate stays local."""
+    if engine_worker_enabled():
+        return True
+    return pipeline_host_has_memory()
 
 
 def _skipped(context: PipelineContext) -> bool:
@@ -85,7 +94,7 @@ class WaitForTrainingSlotStep(PipelineStep):
         super().__init__(name="WaitForTrainingSlot", max_retries=0)
         self._scheme = scheme
         self._slot = slot
-        self._memory_available = memory_available or pipeline_host_has_memory
+        self._memory_available = memory_available or _memory_available_for_path
         self._sleep = sleep
         self._monotonic = monotonic
         self._poll_seconds = poll_seconds
@@ -142,11 +151,12 @@ class WaitForTrainingSlotStep(PipelineStep):
                     self._memory_wait_seconds,
                     run_id,
                 )
-                context.extras[SKIP_KEY] = True
                 context.progress_warning(
                     "Host memory stayed too low for training; skipping this round."
                 )
-                return
+                raise PartialTrainingError(
+                    "Host memory stayed too low for training; this round did not fit."
+                )
             if elapsed >= self._wait_seconds:
                 self._scheme.note_checked(db_client)
                 logger.warning(
@@ -154,11 +164,12 @@ class WaitForTrainingSlotStep(PipelineStep):
                     self._wait_seconds,
                     run_id,
                 )
-                context.extras[SKIP_KEY] = True
                 context.progress_warning(
                     "Training waited too long for a free slot; skipping this round."
                 )
-                return
+                raise PartialTrainingError(
+                    "Training waited too long for a free slot; this round did not fit."
+                )
 
             remaining_slot = self._wait_seconds - elapsed
             remaining_mem = (
@@ -284,9 +295,6 @@ class TrainModelStep(PipelineStep):
         if not datums:
             context.extras[SKIP_KEY] = True
             return
-        process = self.process
-        if process is None:
-            raise ValueError("TrainModel requires a step process")
 
         parent: ModelHandle | None = context.extras.get("parent")
         weights_path: Path | None = None
@@ -295,6 +303,37 @@ class TrainModelStep(PipelineStep):
 
             logger.info("Downloading parent weights uri=%s", parent.weights_uri)
             weights_path = MLflowTracker().download_keras_weights(parent.weights_uri)
+
+        if engine_worker_enabled():
+            from chess_teacher.pipelines.neural_network.remote_training import remote_fit
+            from chess_teacher.utils.engine_worker.client import EngineWorkerClient
+            from chess_teacher.utils.object_storage.factory import get_raw_storage
+
+            run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
+            if not isinstance(run_id, str) or not run_id:
+                raise PartialTrainingError("TrainModel requires a pipeline run id")
+            context.extras.pop("train_datums", None)
+            model_path, metrics = remote_fit(
+                EngineWorkerClient(),
+                get_raw_storage(),
+                run_id=run_id,
+                datums=datums,
+                parent_weights=weights_path,
+            )
+            del datums
+            gc.collect()
+            context.extras["trained_model_path"] = model_path
+            context.extras["train_metrics"] = metrics
+            logger.info(
+                "TrainModel remote path=%s n_samples=%s",
+                model_path,
+                metrics.get("n_samples"),
+            )
+            return
+
+        process = self.process
+        if process is None:
+            raise ValueError("TrainModel requires a step process")
 
         # The child unpickles its own copy. Drop the parent's datums before
         # blocking on the fit so that RSS is free for the Keras step.
@@ -351,7 +390,7 @@ class ScoreEvaluationStep(PipelineStep):
             context.extras["candidate_eval"] = None
             context.extras["parent_eval"] = None
             return
-        if self.process is None:
+        if self.process is None and not engine_worker_enabled():
             raise ValueError("ScoreEvaluation requires a step process")
 
         from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
@@ -361,14 +400,35 @@ class ScoreEvaluationStep(PipelineStep):
         if parent is not None and parent.compatible and parent.weights_uri:
             parent_weights_path = MLflowTracker().require_keras_weights(parent.weights_uri)
 
-        scored = self.process.call(
-            "score",
-            model_path=model_path,
-            parent_weights_path=parent_weights_path,
-            datums=datums,
-        )
-        context.extras["candidate_eval"] = scored["candidate_eval"]
-        context.extras["parent_eval"] = scored["parent_eval"]
+        if engine_worker_enabled():
+            from chess_teacher.pipelines.neural_network.remote_training import remote_score
+            from chess_teacher.utils.engine_worker.client import EngineWorkerClient
+            from chess_teacher.utils.object_storage.factory import get_raw_storage
+
+            run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
+            if not isinstance(run_id, str) or not run_id:
+                raise PartialTrainingError("ScoreEvaluation requires a pipeline run id")
+            candidate_eval, parent_eval = remote_score(
+                EngineWorkerClient(),
+                get_raw_storage(),
+                run_id=run_id,
+                datums=datums,
+                model_path=model_path,
+                parent_weights=parent_weights_path,
+            )
+            context.extras["candidate_eval"] = candidate_eval
+            context.extras["parent_eval"] = parent_eval
+        else:
+            if self.process is None:
+                raise ValueError("ScoreEvaluation requires a step process")
+            scored = self.process.call(
+                "score",
+                model_path=model_path,
+                parent_weights_path=parent_weights_path,
+                datums=datums,
+            )
+            context.extras["candidate_eval"] = scored["candidate_eval"]
+            context.extras["parent_eval"] = scored["parent_eval"]
         if context.extras["parent_eval"] is None:
             logger.info(
                 "ScoreEvaluation candidate only (cold start). n_eval=%s",
@@ -605,13 +665,29 @@ class ScoreParentBaselineStep(PipelineStep):
             logger.info("ScoreParentBaseline skipped: empty eval set.")
             context.extras["parent_baseline_eval"] = None
             return
-        if self.process is None:
-            raise ValueError("ScoreParentBaseline requires a step process")
 
         from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
 
         logger.info("Scoring parent baseline key=%s", current.key)
         weights_path = MLflowTracker().require_keras_weights(current.weights_uri)
+        if engine_worker_enabled():
+            from chess_teacher.pipelines.neural_network.remote_training import remote_score_weights
+            from chess_teacher.utils.engine_worker.client import EngineWorkerClient
+            from chess_teacher.utils.object_storage.factory import get_raw_storage
+
+            run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
+            if not isinstance(run_id, str) or not run_id:
+                raise PartialTrainingError("ScoreParentBaseline requires a pipeline run id")
+            context.extras["parent_baseline_eval"] = remote_score_weights(
+                EngineWorkerClient(),
+                get_raw_storage(),
+                run_id=run_id,
+                datums=datums,
+                weights_path=weights_path,
+            )
+            return
+        if self.process is None:
+            raise ValueError("ScoreParentBaseline requires a step process")
         context.extras["parent_baseline_eval"] = self.process.call(
             "score_weights",
             weights_path=weights_path,
@@ -673,7 +749,11 @@ def build_training_scheme_steps(
     the same child. The training slot is taken before the train batch is loaded,
     and wraps the TensorFlow window until ``ReleaseTrainingSlot``.
     """
-    tensorflow = StepProcess("chess_teacher.pipelines.neural_network.tf_worker")
+    tensorflow = (
+        None
+        if engine_worker_enabled()
+        else StepProcess("chess_teacher.pipelines.neural_network.tf_worker")
+    )
     steps: list[PipelineStep] = [
         PrepareTrainingStep(scheme),
         WaitForTrainingSlotStep(scheme),

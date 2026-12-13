@@ -1,0 +1,33 @@
+# Laptop engine worker. Copy this directory to /opt/chess-teacher/engine on the
+# WSL disk (not /mnt/c). Tokens stay in engine.env, mode 0600, and are not committed.
+#
+# The image tag must be the tag prod is running (latest, or vX.Y.Z from main).
+# Pull that tag on the laptop before the VPS rolls to a newer one. The client
+# refuses a fit when the build ids differ.
+#
+# Bring-up, in order:
+# 1. Windows: plugged in, sleep and hibernate off on AC, lid close does nothing.
+# 2. Tailscale on Windows, node name engine-laptop, MagicDNS on, key expiry off.
+# 3. WSL2 Ubuntu, systemd in /etc/wsl.conf, and in %UserProfile%\.wslconfig:
+#    networkingMode=mirrored and memory= leaving about 2 GB for Windows.
+# 4. Task Scheduler at startup: wsl.exe -d Ubuntu --exec true
+# 5. Docker engine inside WSL (not a second Kubernetes): systemctl enable --now docker
+# 6. This file, plus engine.env, on the WSL disk. Then:
+#    docker compose up -d
+# 7. From Windows: curl http://127.0.0.1:8080/health
+#    Then: tailscale serve --bg https / http://127.0.0.1:8080
+# 8. From another tailnet device, health is 200 with the token and 401 without it.
+# Do not set ENGINE_WORKER_URL on the VPS until step 8 passes.
+services:
+  engine-worker:
+    image: danielbrus/chess_teacher:${CHESS_TEACHER_TAG:-latest}
+    command: ["python", "scripts/entrypoints/engine_worker.py"]
+    env_file:
+      - engine.env
+    ports:
+      - "127.0.0.1:8080:8080"
+    restart: unless-stopped
+    volumes:
+      - engine-tmp:/tmp
+volumes:
+  engine-tmp:

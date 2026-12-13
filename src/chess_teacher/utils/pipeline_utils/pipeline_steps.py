@@ -409,6 +409,14 @@ class TransformStep(LoadToDatabaseStep):
         target_columns = set(self.table_metadata.column_names())
         return self.source_column in source_columns and self.on in target_columns
 
+    def _extra_source_where(self, column_prefix: str) -> str | None:
+        """Optional SQL predicate on the source row.
+
+        ``column_prefix`` is empty or an alias plus a dot (``_inc_src.``).
+        """
+        del column_prefix
+        return None
+
     def _load_records(
         self,
         db_client: DatabaseClient,
@@ -429,6 +437,9 @@ class TransformStep(LoadToDatabaseStep):
             return self._load_records_with_anti_join(db_client, context, after_key=after_key)
 
         where = self._context_where_clause(self.source_table_metadata, context)
+        extra_where = self._extra_source_where("")
+        if extra_where:
+            where = f"({where}) AND ({extra_where})" if where else extra_where
         order_by: str | None = None
         limit: int | None = None
         if self.batch_size is not None:
@@ -480,6 +491,9 @@ class TransformStep(LoadToDatabaseStep):
         source_where = self._context_where_clause(self.source_table_metadata, context)
         if source_where:
             where_parts.append(f"({src_alias}.{source_where})")
+        extra_where = self._extra_source_where(f"{src_alias}.")
+        if extra_where:
+            where_parts.append(extra_where)
         where_parts.append(
             f"NOT EXISTS (SELECT 1 FROM {target_q} AS {tgt_alias} "
             f"WHERE {tgt_alias}.{on_col} = {src_alias}.{source_col})"

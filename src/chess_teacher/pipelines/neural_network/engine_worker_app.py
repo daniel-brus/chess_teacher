@@ -1,0 +1,326 @@
+"""HTTP front for the laptop engine worker.
+
+The process loads neither TensorFlow nor a long-lived engine. Each lane's work
+runs in a child started by module name. Tests pass ``runners`` and never spawn.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from chess_teacher.pipelines.neural_network.engine_worker_lanes import admit, lane_for
+from chess_teacher.utils.engine_worker.client import build_id
+from chess_teacher.utils.env_utils import get_optional_env_variable
+from chess_teacher.utils.logging import get_logger
+
+logger = get_logger()
+
+PLAY_IDLE_S = 30 * 60
+_MAX_BODY = 2_000_000
+
+Runner = Callable[[str, dict[str, Any]], Any]
+
+
+@dataclass
+class Job:
+    job_id: str
+    op: str
+    lane: str
+    payload: dict[str, Any]
+    state: str = "queued"
+    result: Any = None
+    error: str | None = None
+    created: float = field(default_factory=time.monotonic)
+
+
+class EngineWorkerApp:
+    """Token-checked job table. One worker thread per queue lane."""
+
+    def __init__(
+        self,
+        token: str,
+        runners: dict[str, Runner],
+        *,
+        idle_s: float = PLAY_IDLE_S,
+    ) -> None:
+        if not token:
+            raise ValueError("engine worker token is empty")
+        self._token = token
+        self._runners = runners
+        self._idle_s = idle_s
+        self._lock = threading.Lock()
+        self._jobs: dict[str, Job] = {}
+        self._idempotency: dict[str, str] = {}
+        self._queues: dict[str, deque[str]] = {
+            name: deque() for name in ("train", "strength", "evaluate")
+        }
+        self._running: dict[str, int] = {name: 0 for name in ("train", "strength", "evaluate")}
+        self._play_open = False
+        self._play_last = 0.0
+        self._closed = False
+        self._threads = [
+            threading.Thread(target=self._drain, args=(name,), name=f"engine-{name}", daemon=True)
+            for name in self._queues
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def handle(
+        self, method: str, path: str, headers: dict[str, str], body: bytes
+    ) -> tuple[int, dict[str, Any]]:
+        if not self._authorized(headers):
+            return 401, {"error": "unauthorized"}
+        self._expire_play()
+        if method == "GET" and path == "/health":
+            return 200, self._health()
+        if method == "GET" and path.startswith("/jobs/"):
+            return self._poll(path.removeprefix("/jobs/"))
+        if method == "POST" and path == "/jobs":
+            return self._submit(body)
+        if method == "POST" and path == "/play":
+            return self._play(body)
+        return 404, {"error": "not found"}
+
+    def close(self) -> None:
+        self._closed = True
+        runner = self._runners.get("play")
+        close = getattr(runner, "close", None)
+        if close is not None:
+            close()
+
+    def _authorized(self, headers: dict[str, str]) -> bool:
+        raw = ""
+        for key, value in headers.items():
+            if key.lower() == "authorization":
+                raw = value
+                break
+        prefix = "Bearer "
+        if not raw.startswith(prefix):
+            return False
+        offered = raw[len(prefix) :]
+        if len(offered) != len(self._token):
+            return False
+        diff = 0
+        for left, right in zip(offered, self._token, strict=True):
+            diff |= ord(left) ^ ord(right)
+        return diff == 0
+
+    def _health(self) -> dict[str, Any]:
+        with self._lock:
+            lanes = {
+                "play": 1 if self._play_open else 0,
+                "train": self._running["train"],
+                "strength": self._running["strength"],
+                "evaluate": self._running["evaluate"],
+            }
+        return {
+            "build_id": build_id(),
+            "stockfish_path": get_optional_env_variable("STOCKFISH_PATH"),
+            "lanes": lanes,
+        }
+
+    def _submit(self, body: bytes) -> tuple[int, dict[str, Any]]:
+        try:
+            message = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return 400, {"error": "invalid json"}
+        op = str(message.get("op") or "")
+        payload = message.get("payload")
+        if not isinstance(payload, dict):
+            return 400, {"error": "payload must be an object"}
+        try:
+            lane = lane_for(op)
+        except KeyError:
+            return 400, {"error": f"unknown op {op}"}
+        if lane.name == "play":
+            return 400, {"error": "play ops use /play"}
+        key = message.get("idempotency_key")
+        with self._lock:
+            if isinstance(key, str) and key:
+                existing_id = self._idempotency.get(key)
+                existing = self._jobs.get(existing_id or "")
+                if existing is not None and existing.state != "failed":
+                    return 200, {"job_id": existing.job_id, "state": existing.state}
+            job = Job(job_id=uuid.uuid4().hex, op=op, lane=lane.name, payload=payload)
+            self._jobs[job.job_id] = job
+            if isinstance(key, str) and key:
+                self._idempotency[key] = job.job_id
+            self._queues[lane.name].append(job.job_id)
+        logger.info("Engine job queued op=%s lane=%s id=%s", op, lane.name, job.job_id)
+        return 202, {"job_id": job.job_id, "state": job.state}
+
+    def _poll(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"unknown job {job_id}"}
+            return 200, {
+                "job_id": job.job_id,
+                "state": job.state,
+                "result": job.result,
+                "error": job.error,
+            }
+
+    def _play(self, body: bytes) -> tuple[int, dict[str, Any]]:
+        try:
+            message = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return 400, {"error": "invalid json"}
+        op = str(message.get("op") or "")
+        payload = message.get("payload") if isinstance(message.get("payload"), dict) else {}
+        try:
+            lane = lane_for(op)
+        except KeyError:
+            return 400, {"error": f"unknown op {op}"}
+        if lane.name != "play":
+            return 400, {"error": "not a play op"}
+        runner = self._runners.get("play")
+        if runner is None:
+            return 500, {"error": "play runner is not configured"}
+        with self._lock:
+            if op == "load_model":
+                decision = admit(op, running=1 if self._play_open else 0)
+                if decision == "busy":
+                    return 409, {"error": "engine is busy"}
+                self._play_open = True
+                self._play_last = time.monotonic()
+            elif not self._play_open:
+                return 409, {"error": "play model is not loaded"}
+            else:
+                self._play_last = time.monotonic()
+        try:
+            result = runner(op, payload)
+        except Exception as exc:
+            if op == "load_model":
+                with self._lock:
+                    self._play_open = False
+            logger.warning("Play op failed op=%s error=%s", op, type(exc).__name__)
+            return 500, {"error": f"{type(exc).__name__}: {exc}"}
+        if op == "unload_model":
+            with self._lock:
+                self._play_open = False
+        return 200, result if isinstance(result, dict) else {"result": result}
+
+    def _drain(self, lane_name: str) -> None:
+        """Run this lane's jobs one at a time. The cap is the single thread."""
+        while not self._closed:
+            with self._lock:
+                queue = self._queues[lane_name]
+                if not queue or self._running[lane_name] >= 1:
+                    job_id = None
+                else:
+                    job_id = queue.popleft()
+                    job = self._jobs[job_id]
+                    job.state = "running"
+                    self._running[lane_name] += 1
+            if job_id is None:
+                time.sleep(0.05)
+                continue
+            self._execute(job_id)
+
+    def _execute(self, job_id: str) -> None:
+        with self._lock:
+            job = self._jobs[job_id]
+            op = job.op
+            payload = job.payload
+            lane_name = job.lane
+        runner = self._runners.get(lane_name)
+        started = time.monotonic()
+        try:
+            if runner is None:
+                raise RuntimeError(f"no runner for {lane_name}")
+            result = runner(op, payload)
+            state = "succeeded"
+            error = None
+        except Exception as exc:
+            result = None
+            state = "failed"
+            error = f"{type(exc).__name__}: {exc}"
+            logger.warning("Engine job failed op=%s error=%s", op, type(exc).__name__)
+        elapsed = time.monotonic() - started
+        with self._lock:
+            job = self._jobs[job_id]
+            job.state = state
+            job.result = result
+            job.error = error
+            self._running[lane_name] = max(0, self._running[lane_name] - 1)
+        logger.info("Engine job finished op=%s state=%s duration_s=%.2f", op, state, elapsed)
+
+    def _expire_play(self) -> None:
+        with self._lock:
+            if not self._play_open:
+                return
+            if time.monotonic() - self._play_last < self._idle_s:
+                return
+            self._play_open = False
+        runner = self._runners.get("play")
+        if runner is not None:
+            try:
+                runner("unload_model", {})
+            except Exception:
+                logger.warning("Play idle unload failed", exc_info=True)
+        logger.info("Play model unloaded after idle")
+
+
+def serve(token: str, host: str, port: int, runners: dict[str, Runner] | None = None) -> None:
+    """Bind until the process is killed. ``runners`` defaults to the real children."""
+    app = EngineWorkerApp(token, runners if runners is not None else default_runners())
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
+
+        def _dispatch(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > _MAX_BODY:
+                self._send(413, {"error": "body too large"})
+                return
+            body = self.rfile.read(length) if length else b""
+            status, payload = app.handle(method, self.path, dict(self.headers), body)
+            self._send(status, payload)
+
+        def _send(self, status: int, payload: dict[str, Any]) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer((host, port), Handler)
+    logger.info("Engine worker listening host=%s port=%s", host, port)
+    try:
+        server.serve_forever()
+    finally:
+        app.close()
+        server.server_close()
+
+
+def default_runners() -> dict[str, Runner]:
+    from chess_teacher.pipelines.neural_network.engine_worker_runners import (
+        evaluate_runner,
+        play_runner,
+        strength_runner,
+        train_runner,
+    )
+
+    return {
+        "train": train_runner,
+        "evaluate": evaluate_runner,
+        "strength": strength_runner,
+        "play": play_runner,
+    }

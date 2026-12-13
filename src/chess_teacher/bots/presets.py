@@ -115,13 +115,24 @@ def _neural_factory(
         # child loads the model itself. The Play page waits on this call.
         del on_progress
         from chess_teacher.bots.process_bot import ProcessNeuralBot
+        from chess_teacher.utils.engine_worker.errors import EngineWorkerUnreachableError
 
-        return ProcessNeuralBot(
-            model_uri=model_uri,
-            version=version,
-            display_name=display_name,
-            temperature=temperature,
-        )
+        try:
+            return ProcessNeuralBot(
+                model_uri=model_uri,
+                version=version,
+                display_name=display_name,
+                temperature=temperature,
+            )
+        except EngineWorkerUnreachableError:
+            from chess_teacher.bots.stockfish_bot import StockfishBot
+            from chess_teacher.utils.logging import get_logger
+
+            get_logger().warning(
+                "Neural worker unreachable; starting a Stockfish game version=%s",
+                version,
+            )
+            return StockfishBot(depth=12)
 
     return factory
 

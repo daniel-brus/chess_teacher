@@ -1,3 +1,6 @@
+import multiprocessing
+from queue import Empty
+
 from chess_teacher.bots.strength_catchup import (
     PLATFORM_STRENGTH_LIMIT,
     run_strength_catchup,
@@ -109,12 +112,60 @@ def run_nightly_baseline_rounds(rounds: int) -> tuple[PipelineRunResult, ...]:
     return tuple(results)
 
 
+def _maintenance_child_main(result_queue: multiprocessing.Queue) -> None:
+    """Run maintenance in this process and hand the result back to the parent."""
+    try:
+        result_queue.put(("ok", run_maintenance()))
+    except Exception as exc:
+        result_queue.put(("error", f"{type(exc).__name__}: {exc}"))
+
+
+def _new_maintenance_process(
+    ctx: object,
+    result_queue: multiprocessing.Queue,
+) -> multiprocessing.Process:
+    # Spawn context exposes Process; the stubs type that context as BaseContext
+    # without the constructor attribute.
+    start_process = getattr(ctx, "Process")
+    return start_process(target=_maintenance_child_main, args=(result_queue,))
+
+
+def run_maintenance_in_child() -> PipelineRunResult:
+    """Run :func:`run_maintenance` in a spawned child and wait until it exits.
+
+    The child exit is what returns the ingest allocator to the host before
+    baseline training starts in the parent.
+    """
+    ctx = multiprocessing.get_context("spawn")
+    result_queue: multiprocessing.Queue = ctx.Queue()
+    process = _new_maintenance_process(ctx, result_queue)
+    process.start()
+    process.join()
+    try:
+        if process.exitcode != 0:
+            raise RuntimeError(
+                f"Maintenance child exited with code {process.exitcode} before returning a result."
+            )
+        try:
+            # get_nowait races the queue feeder thread: put() can return before
+            # the object is visible, which showed up as an empty queue on Linux CI.
+            status, payload = result_queue.get(timeout=30)
+        except Empty:
+            raise RuntimeError("Maintenance child exited without a result.") from None
+        if status != "ok":
+            raise RuntimeError(f"Maintenance child failed: {payload}")
+        return payload
+    finally:
+        result_queue.close()
+        result_queue.join_thread()
+
+
 def run_nightly_maintenance(
     *,
     baseline_rounds: int = 1,
 ) -> tuple[PipelineRunResult, tuple[PipelineRunResult, ...]]:
-    """Nightly job: maintenance, then one or more baseline train-and-promote rounds."""
-    maintenance = run_maintenance()
+    """Nightly job: maintenance in a child, then baseline rounds and strength catch-up."""
+    maintenance = run_maintenance_in_child()
     training = run_nightly_baseline_rounds(baseline_rounds)
     run_strength_catchup(user_id=None, limit=PLATFORM_STRENGTH_LIMIT)
     return maintenance, training

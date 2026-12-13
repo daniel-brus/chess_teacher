@@ -237,12 +237,57 @@ class PositionEvalService:
             return {}
         if (
             engine is None
+            and self._compute_scalar is None
+            and self._compute_candidates is None
+            and jobs
+            and _remote_eval_enabled()
+        ):
+            return self._compute_jobs_remote(jobs)
+        if (
+            engine is None
             and self.n_workers > 1
             and len(jobs) >= 2
             and self._compute_scalar is None
         ):
             return self._compute_jobs_parallel(jobs)
         return self._compute_jobs_serial(jobs, engine=engine)
+
+    def _compute_jobs_remote(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
+        from chess_teacher.utils.engine_worker.client import EVAL_CHUNK, EngineWorkerClient
+        from chess_teacher.utils.engine_worker.errors import (
+            EngineWorkerError,
+            EngineWorkerUnreachableError,
+        )
+
+        client = EngineWorkerClient()
+        out: dict[str, PositionEval] = {}
+        for start in range(0, len(jobs), EVAL_CHUNK):
+            chunk = jobs[start : start + EVAL_CHUNK]
+            try:
+                result = client.run(
+                    "evaluate_positions",
+                    {"jobs": [_job_payload(job) for job in chunk]},
+                )
+            except EngineWorkerUnreachableError:
+                logger.warning(
+                    "Engine worker unreachable; evaluating %s positions locally",
+                    len(chunk),
+                )
+                out.update(self._compute_jobs_serial(chunk))
+                continue
+            except EngineWorkerError:
+                raise
+            if not isinstance(result, dict):
+                raise RuntimeError("evaluate_positions returned an invalid body")
+            for item in result.get("results") or []:
+                out[str(item["epd"])] = PositionEval(
+                    epd=str(item["epd"]),
+                    eval_white_pov=float(item["eval_white_pov"]),
+                    eval_depth=int(item["eval_depth"]),
+                    candidates=dict(item.get("candidates") or {}),
+                    candidate_nodes=int(item["candidate_nodes"]),
+                )
+        return out
 
     def _compute_jobs_serial(
         self,
@@ -401,6 +446,35 @@ def _to_stored(result: PositionEval, *, engine: str) -> StoredEval:
         candidates=result.candidates,
         candidate_nodes=result.candidate_nodes,
     )
+
+
+def _remote_eval_enabled() -> bool:
+    from chess_teacher.utils.engine_worker.client import engine_worker_enabled
+
+    return engine_worker_enabled()
+
+
+def _job_payload(job: _ComputeJob) -> dict[str, Any]:
+    existing = job.existing
+    return {
+        "epd": job.epd,
+        "fen": job.fen,
+        "ply": job.ply,
+        "eval_depth": job.eval_depth,
+        "candidate_nodes": job.candidate_nodes,
+        "need_scalar": job.need_scalar,
+        "need_candidates": job.need_candidates,
+        "existing": None
+        if existing is None
+        else {
+            "epd": existing.epd,
+            "engine": existing.engine,
+            "eval_white_pov": existing.eval_white_pov,
+            "eval_depth": existing.eval_depth,
+            "candidates": existing.candidates,
+            "candidate_nodes": existing.candidate_nodes,
+        },
+    }
 
 
 def _max_depth(jobs: Sequence[_ComputeJob]) -> int:

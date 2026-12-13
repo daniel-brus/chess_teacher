@@ -1,0 +1,141 @@
+"""Lane admission and the HTTP job table. No TensorFlow and no Stockfish."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import ThreadingHTTPServer
+
+from chess_teacher.pipelines.neural_network.engine_worker_app import EngineWorkerApp
+from chess_teacher.pipelines.neural_network.engine_worker_lanes import admit
+from chess_teacher.utils.engine_worker.client import EngineWorkerClient
+from chess_teacher.utils.engine_worker.errors import EngineWorkerBusyError
+
+
+def test_admit_queues_a_second_train_and_busies_a_second_play() -> None:
+    assert admit("fit", running=0) == "start"
+    assert admit("fit", running=1) == "queue"
+    assert admit("load_model", running=0) == "start"
+    assert admit("load_model", running=1) == "busy"
+    assert admit("evaluate_positions", running=1) == "queue"
+
+
+def test_health_requires_the_token_and_reports_the_build() -> None:
+    app = EngineWorkerApp("secret", {})
+    status, _ = app.handle("GET", "/health", {}, b"")
+    assert status == 401
+    status, body = app.handle("GET", "/health", {"Authorization": "Bearer secret"}, b"")
+    assert status == 200
+    assert body["build_id"]
+    assert body["lanes"]["play"] == 0
+
+
+def test_second_play_load_is_busy() -> None:
+    app = EngineWorkerApp("secret", {"play": lambda _op, _payload: {"name": "Bot"}})
+    first, _ = _play(app, "load_model")
+    second, body = _play(app, "load_model")
+    assert first == 200
+    assert second == 409
+    assert "busy" in body["error"]
+
+
+def test_evaluate_jobs_run_one_at_a_time() -> None:
+    started = threading.Event()
+    release = threading.Event()
+    seen: list[str] = []
+
+    def evaluate(_op: str, payload: dict) -> dict:
+        seen.append(payload["name"])
+        if payload["name"] == "first":
+            started.set()
+            assert release.wait(2)
+        return {"results": []}
+
+    app = EngineWorkerApp("secret", {"evaluate": evaluate})
+    first = _submit(app, "evaluate_positions", {"name": "first"})
+    assert started.wait(2)
+    second = _submit(app, "evaluate_positions", {"name": "second"})
+    queued, queued_body = app.handle(
+        "GET",
+        f"/jobs/{second['job_id']}",
+        {"Authorization": "Bearer secret"},
+        b"",
+    )
+    assert queued == 200
+    assert queued_body["state"] == "queued"
+    release.set()
+    assert _wait_done(app, first["job_id"])
+    assert _wait_done(app, second["job_id"])
+    assert seen == ["first", "second"]
+
+
+def test_client_sees_busy_from_a_live_server() -> None:
+    app = EngineWorkerApp("secret", {"play": lambda _op, _payload: {"name": "Bot"}})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _handler(app))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    client = EngineWorkerClient(f"http://127.0.0.1:{port}", "secret", sleep=lambda _s: None)
+    try:
+        assert client.load_model({}).get("name") == "Bot"
+        try:
+            client.load_model({})
+        except EngineWorkerBusyError:
+            return
+        raise AssertionError("second load should be busy")
+    finally:
+        server.shutdown()
+
+
+def _play(app: EngineWorkerApp, op: str) -> tuple[int, dict]:
+    raw = json.dumps({"op": op, "payload": {}}).encode()
+    return app.handle("POST", "/play", {"Authorization": "Bearer secret"}, raw)
+
+
+def _submit(app: EngineWorkerApp, op: str, payload: dict) -> dict:
+    raw = json.dumps({"op": op, "payload": payload}).encode()
+    status, body = app.handle("POST", "/jobs", {"Authorization": "Bearer secret"}, raw)
+    assert status == 202
+    return body
+
+
+def _wait_done(app: EngineWorkerApp, job_id: str) -> bool:
+    for _ in range(50):
+        _status, body = app.handle(
+            "GET",
+            f"/jobs/{job_id}",
+            {"Authorization": "Bearer secret"},
+            b"",
+        )
+        if body["state"] in {"succeeded", "failed"}:
+            assert body["state"] == "succeeded"
+            return True
+        threading.Event().wait(0.02)
+    raise AssertionError(f"job {job_id} did not finish")
+
+
+def _handler(app: EngineWorkerApp):
+    from http.server import BaseHTTPRequestHandler
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self._go("GET")
+
+        def do_POST(self) -> None:
+            self._go("POST")
+
+        def _go(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or "0")
+            body = self.rfile.read(length) if length else b""
+            status, payload = app.handle(method, self.path, dict(self.headers), body)
+            raw = json.dumps(payload).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, fmt: str, *args: object) -> None:
+            return
+
+    return Handler
