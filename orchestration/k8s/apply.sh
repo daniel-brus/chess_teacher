@@ -185,6 +185,50 @@ printf '%s\n' "$streamlit_content" | kubectl_apply apply -f -
 log "Apply Streamlit Ingress (production TLS)"
 kubectl_apply apply -f "$K8S_DIR/deployment/streamlit-ingress.yaml"
 
+install_engine_worker_proxy() {
+  local upstream="${ENGINE_WORKER_UPSTREAM:-}"
+  if [[ -z "$upstream" ]]; then
+    log "Engine worker proxy skipped (ENGINE_WORKER_UPSTREAM unset)"
+    return 0
+  fi
+  if [[ "$upstream" != https://* ]]; then
+    echo "ERROR: ENGINE_WORKER_UPSTREAM must be an https URL" >&2
+    exit 1
+  fi
+  case "$POSTGRES_HOST" in
+    "" | "127.0.0.1" | "localhost" | "0.0.0.0")
+      echo "ERROR: refusing to bind the engine worker proxy to ${POSTGRES_HOST}" >&2
+      exit 1
+      ;;
+  esac
+  local unit="/etc/systemd/system/engine-worker-proxy.service"
+  local sudo=()
+  if [[ "$(id -u)" -ne 0 ]]; then
+    sudo=(sudo)
+  fi
+  "${sudo[@]}" tee "$unit" >/dev/null <<EOF
+[Unit]
+Description=Forward pod HTTP to the engine laptop over Tailscale
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Environment=ENGINE_PROXY_BIND=${POSTGRES_HOST}
+Environment=ENGINE_WORKER_UPSTREAM=${upstream}
+ExecStart=/usr/bin/python3 ${K8S_DIR}/engine-worker-proxy.py
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  "${sudo[@]}" systemctl daemon-reload
+  "${sudo[@]}" systemctl enable --now engine-worker-proxy
+  "${sudo[@]}" systemctl restart engine-worker-proxy
+  log "Engine worker proxy on http://${POSTGRES_HOST}:18080 -> ${upstream}"
+}
+
+install_engine_worker_proxy
+
 log "Restart Streamlit rollout"
 kubectl_apply rollout restart "deployment/streamlit" -n "$NAMESPACE"
 

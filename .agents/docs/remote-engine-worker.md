@@ -136,15 +136,16 @@ The machine is a Windows laptop on the home network. It has to stay awake with t
 
 1. **Power.** Plug it in. Set the power plan so sleep and hibernate are off on AC, and closing the lid does nothing. Windows Update can reboot; that is an outage, and the VPS treats it as `partial`. Pick a weekly window rather than surprise reboots.
 2. **Tailscale on Windows.** Install Tailscale, sign in to a tailnet you control, and name the node `engine-laptop`. Disable key expiry for this node, or calendar a reminder. MagicDNS on. Confirm `tailscale ip -4` is a `100.x` address.
-3. **WSL2 Ubuntu.** `wsl --install`. Turn on systemd in `/etc/wsl.conf` (`[boot] systemd=true`). In `%UserProfile%\.wslconfig`, set `networkingMode=mirrored` and give WSL most of the RAM, leaving about 2 GB for Windows (`memory=`). Mirrored mode makes Windows `127.0.0.1` and WSL `127.0.0.1` the same address. Without it, a container published on WSL's loopback is invisible to Tailscale running on Windows. Docker Desktop is optional. The engine service runs under WSL systemd.
-4. **Start WSL at boot.** WSL does not start until some process launches it, including when nobody is logged into the desktop. A Task Scheduler task at system startup should run `wsl.exe -d Ubuntu --exec true` (or the distro's real name) so systemd and Docker come up with the lid shut.
+3. **WSL2 Ubuntu.** `wsl --install`. Turn on systemd in `/etc/wsl.conf` (`[boot] systemd=true`). On Windows 10, do not set `networkingMode=mirrored` (it falls back to NAT) and set `guiApplications=false` (WSLg otherwise loops on a missing DLL). `orchestration/engine/setup-windows.ps1` writes `%UserProfile%\.wslconfig` with `memory=6GB` for an 8 GB machine. Windows `127.0.0.1:8080` still reaches a container published on WSL `127.0.0.1` once the container is up.
+4. **Start WSL at logon.** Windows 10 cannot keep WSL running from a session-0 startup task. `setup-windows.ps1` registers an interactive logon task: `wsl.exe -d Ubuntu --exec sleep infinity`. The console window is that process. Closing it stops Ubuntu.
 5. **Docker engine inside WSL.** Install Docker engine (not a second Kubernetes). `systemctl enable --now docker`.
 6. **The compose file** lives at something like `/opt/chess-teacher/engine/docker-compose.yml` on the WSL filesystem, not under `/mnt/c`, so the image and volumes stay on the Linux disk.
 
    One service, `engine-worker`:
 
    - Image: `danielbrus/chess_teacher:<same tag as prod>`. Do not build a second image. Override the command to `python scripts/entrypoints/engine_worker.py`. When prod moves tags, pull that tag on the laptop before the VPS rolls. The client refuses a build-id mismatch, so the laptop has to be on the new image first.
-   - Env file, mode `0600`, not in git: `ENGINE_WORKER_TOKEN`, `STOCKFISH_PATH=/usr/games/stockfish`, `STOCKFISH_THREADS_PER_ENGINE=1`, `STOCKFISH_HASH_MB=32`. No `POSTGRES_*`, no `S3_*`.
+   - `engine.env`, mode `0600`, not in git. Copy `engine.env.example`. No `POSTGRES_*`, no `S3_*`. The image tag is not in this file.
+   - `.env`, next to the compose file, sets `CHESS_TEACHER_TAG` to the prod tag (`vX.Y.Z`). Compose does not read `engine.env` for that substitution. `setup-wsl.sh` pulls and starts the container.
    - Publish `127.0.0.1:8080:8080` only. The container is not on `0.0.0.0`.
    - Restart policy `unless-stopped`.
    - A named volume for `/tmp` weights downloads is enough. No database volume.
@@ -160,7 +161,7 @@ Pods already reach Postgres via the node IP. They do not automatically see the h
 
 1. Install Tailscale on the VPS host (the k3s node, not a pod). Name it `chess-teacher-vps`. Same tailnet. `tailscale up` with no subnet routes and no exit node.
 2. From the host, `curl` the laptop `health` URL. That proves the tailnet before k3s is involved.
-3. Run a small proxy on the node IP, bound to that address only, not to the public interface. It forwards to `https://engine-laptop.<tailnet>.ts.net`. `ENGINE_WORKER_URL` for the pods is `http://<node-ip>:<proxy-port>`. The bearer token is still checked by the worker. The proxy does not add an auth bypass.
+3. Set Doppler `prod` `ENGINE_WORKER_UPSTREAM` to `https://engine-laptop.<tailnet>.ts.net` and deploy. `apply.sh` installs `engine-worker-proxy.service`, bound to `POSTGRES_HOST:18080`, forwarding to that URL. It does not set `ENGINE_WORKER_URL`. The bearer token is still checked by the worker. The proxy does not add an auth bypass. Do not open port 18080 in the Hetzner firewall.
 4. From a short-lived pod (`kubectl exec` into `deploy/streamlit` is enough), `curl` the proxy `health` URL. Do not switch prod until that succeeds. Direct pod routing to `100.x` (`rp_filter=2`, FORWARD on `tailscale0`) is optional and is not the setup this plan depends on.
 5. Put `ENGINE_WORKER_URL` and `ENGINE_WORKER_TOKEN` in Doppler `prod` and re-apply the cluster so both Streamlit and the job pods receive them. Until the URL is set, behavior stays local.
 6. Confirm with one personal training run and one play move before leaving it on overnight. Watch `MemAvailable` on the VPS during the fit: it should not drop by the Keras 500 MB.
