@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from chess_teacher.pipelines.neural_network.engine_contract import advertised_contracts
 from chess_teacher.pipelines.neural_network.engine_worker_lanes import admit, lane_for
 from chess_teacher.pipelines.neural_network.engine_worker_log import engine_log_sink
 from chess_teacher.utils.engine_worker.client import build_id
@@ -155,6 +156,7 @@ class EngineWorkerApp:
             "build_id": build_id(),
             "stockfish_path": get_optional_env_variable("STOCKFISH_PATH"),
             "lanes": lanes,
+            "contracts": advertised_contracts(),
         }
 
     def _submit(self, body: bytes) -> tuple[int, dict[str, Any]]:

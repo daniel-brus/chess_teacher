@@ -239,3 +239,8 @@ log "Post-deploy status"
 kubectl_apply get pods,cronjobs,ingress -n "$NAMESPACE"
 
 log "Deploy complete"
+
+laptop_update="$K8S_DIR/update-engine-laptop.sh"
+if [[ -f "$laptop_update" ]]; then
+  bash "$laptop_update"
+fi

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import pickle
 import subprocess
 import sys
 import tempfile
@@ -12,6 +11,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
+from chess_teacher.pipelines.neural_network.engine_batch import load_training_batch
 from chess_teacher.pipelines.neural_network.engine_worker_log import engine_log_sink
 from chess_teacher.utils.engine_worker.transfer import download_url, upload_put
 from chess_teacher.utils.logging import get_logger
@@ -24,7 +24,7 @@ _PLAY: subprocess.Popen[str] | None = None
 
 
 def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Download the pickle and weights, run ``tf_worker``, PUT the new model."""
+    """Download the batch and weights, run ``tf_worker``, PUT the new model."""
     process = _train_process()
     process.set_stderr_listener(engine_log_sink.get())
     try:
@@ -36,9 +36,9 @@ def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
 def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="engine-train-") as tmp:
         root = Path(tmp)
-        batch_path = root / "batch.pkl"
+        batch_path = root / "batch"
         download_url(str(payload["batch_url"]), batch_path)
-        datums = pickle.loads(batch_path.read_bytes())  # nosec B301  # our presigned object
+        datums = load_training_batch(batch_path.read_bytes())
         if op == "fit":
             weights_path = _optional_download(payload.get("parent_url"), root / "parent.keras")
             fitted = process.call("fit", datums=datums, weights_path=weights_path)
