@@ -9,6 +9,7 @@ from __future__ import annotations
 import pickle
 import subprocess
 import sys
+import threading
 import traceback
 from collections.abc import Callable, Mapping
 from typing import IO, Any, BinaryIO
@@ -28,11 +29,22 @@ class StepProcessError(RuntimeError):
 class StepProcess:
     """A fresh interpreter. ``call`` runs one operation and returns its result."""
 
-    def __init__(self, module: str) -> None:
+    def __init__(self, module: str, *, capture_stderr: bool = False) -> None:
         if not module or any(char.isspace() for char in module):
             raise ValueError(f"step process module must be a dotted name, got {module!r}")
         self._module = module
+        self._capture_stderr = capture_stderr
+        self._stderr_listener: Callable[[str], None] | None = None
+        self._stderr_thread: threading.Thread | None = None
         self._proc: subprocess.Popen[bytes] | None = None
+
+    def set_stderr_listener(self, listener: Callable[[str], None] | None) -> None:
+        """Receive child stderr lines while ``call`` is in progress.
+
+        The process tees those lines to this process's stderr as well, so a
+        container log still has them. The listener may change between calls.
+        """
+        self._stderr_listener = listener
 
     @property
     def running(self) -> bool:
@@ -46,7 +58,16 @@ class StepProcess:
             [sys.executable, "-m", self._module],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE if self._capture_stderr else None,
         )
+        if self._capture_stderr and self._proc.stderr is not None:
+            self._stderr_thread = threading.Thread(
+                target=self._drain_stderr,
+                args=(self._proc.stderr,),
+                name="step-stderr",
+                daemon=True,
+            )
+            self._stderr_thread.start()
         logger.info("Step process started module=%s", self._module)
 
     def call(self, op: str, **payload: Any) -> Any:
@@ -86,6 +107,21 @@ class StepProcess:
             raise StepProcessError(f"step process is not running for {op}")
         return stdin, stdout
 
+    def _drain_stderr(self, stream: IO[bytes]) -> None:
+        for raw in iter(stream.readline, b""):
+            sys.stderr.buffer.write(raw)
+            sys.stderr.buffer.flush()
+            listener = self._stderr_listener
+            if listener is None:
+                continue
+            text = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if not text:
+                continue
+            try:
+                listener(text)
+            except Exception:
+                logger.warning("Step process log listener failed module=%s", self._module)
+
     def close(self) -> None:
         """Ask the child to exit. Kill it only if it ignores that request."""
         proc = self._proc
@@ -102,6 +138,10 @@ class StepProcess:
                 proc.wait(timeout=5)
         if proc.stdout is not None:
             proc.stdout.close()
+        thread = self._stderr_thread
+        self._stderr_thread = None
+        if thread is not None:
+            thread.join(timeout=1)
         logger.info(
             "Step process exited module=%s %s",
             self._module,
