@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 
 import pytest
@@ -29,6 +30,28 @@ def test_step_process_roundtrip_failure_and_close(monkeypatch: pytest.MonkeyPatc
         process.close()
     assert process.running is False
     process.close()
+
+
+def test_captured_stderr_is_forwarded_while_the_call_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = Path(__file__).resolve().parents[2]
+    existing = os.environ.get("PYTHONPATH", "")
+    monkeypatch.setenv(
+        "PYTHONPATH",
+        os.pathsep.join(p for p in (str(repo), str(repo / "src"), existing) if p),
+    )
+    seen: list[str] = []
+    process = StepProcess("tests.utils._echo_step_worker", capture_stderr=True)
+    process.set_stderr_listener(seen.append)
+    process.start()
+    try:
+        assert process.call("echo", value="hi") == "hi"
+        for _ in range(50):
+            if any("echo sees hi" in line for line in seen):
+                break
+            threading.Event().wait(0.02)
+        assert any("echo sees hi" in line for line in seen)
+    finally:
+        process.close()
 
 
 def test_call_before_start_raises() -> None:

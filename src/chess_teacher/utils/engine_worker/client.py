@@ -22,6 +22,9 @@ from chess_teacher.utils.engine_worker.errors import (
 )
 from chess_teacher.utils.engine_worker.transfer import require_http_url
 from chess_teacher.utils.env_utils import get_optional_env_variable
+from chess_teacher.utils.logging import get_logger
+
+logger = get_logger()
 
 ENGINE_WORKER_URL_ENV = "ENGINE_WORKER_URL"
 ENGINE_WORKER_TOKEN_ENV = "ENGINE_WORKER_TOKEN"
@@ -100,7 +103,7 @@ class EngineWorkerClient:
         *,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        if op in _TRAIN_OPS:
+        if op in _TRAIN_OPS and not payload.get("batch_contract"):
             self.assert_same_build()
         body = self._request(
             "POST",
@@ -112,8 +115,11 @@ class EngineWorkerClient:
             raise EngineWorkerRejectedError(f"{op} did not return a job id")
         return body
 
-    def job(self, job_id: str) -> dict[str, Any]:
-        body = self._request("GET", f"/jobs/{job_id}", timeout=HEALTH_TIMEOUT_S)
+    def job(self, job_id: str, *, after: int = 0) -> dict[str, Any]:
+        path = f"/jobs/{job_id}"
+        if after > 0:
+            path = f"{path}?after={after}"
+        body = self._request("GET", path, timeout=HEALTH_TIMEOUT_S)
         if not isinstance(body, dict):
             raise EngineWorkerRejectedError("job poll returned an invalid body")
         return body
@@ -121,13 +127,15 @@ class EngineWorkerClient:
     def wait(self, job_id: str, *, deadline_s: float) -> Any:
         """Poll until the job finishes. A lost job or a deadline is unreachable."""
         deadline = self._monotonic() + deadline_s
+        cursor = 0
         while True:
             try:
-                current = self.job(job_id)
+                current = self.job(job_id, after=cursor)
             except EngineWorkerRejectedError as exc:
                 if "unknown job" in str(exc):
                     raise EngineWorkerUnreachableError(f"job {job_id} is gone") from exc
                 raise
+            cursor = _emit_engine_logs(current.get("logs"), cursor, current.get("log_next"))
             state = current.get("state")
             if state == "succeeded":
                 return current.get("result")
@@ -206,6 +214,16 @@ class EngineWorkerClient:
             return json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise EngineWorkerRejectedError("engine worker returned invalid JSON") from exc
+
+
+def _emit_engine_logs(lines: object, cursor: int, log_next: object) -> int:
+    if isinstance(lines, list):
+        for line in lines:
+            if isinstance(line, str) and line:
+                logger.info("engine %s", line)
+    if isinstance(log_next, int) and not isinstance(log_next, bool) and log_next >= cursor:
+        return log_next
+    return cursor
 
 
 def client_or_none() -> EngineWorkerClient | None:

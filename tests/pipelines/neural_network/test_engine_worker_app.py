@@ -28,6 +28,7 @@ def test_health_requires_the_token_and_reports_the_build() -> None:
     assert status == 200
     assert body["build_id"]
     assert body["lanes"]["play"] == 0
+    assert body["contracts"]["batch"] == [1]
 
 
 def test_second_play_load_is_busy() -> None:
@@ -67,6 +68,46 @@ def test_evaluate_jobs_run_one_at_a_time() -> None:
     assert _wait_done(app, first["job_id"])
     assert _wait_done(app, second["job_id"])
     assert seen == ["first", "second"]
+
+
+def test_poll_returns_each_log_line_once() -> None:
+    from chess_teacher.pipelines.neural_network.engine_worker_app import logger as engine_logger
+
+    def evaluate(_op: str, payload: dict) -> dict:
+        engine_logger.info("remote batch %s", payload["name"])
+        return {"results": []}
+
+    app = EngineWorkerApp("secret", {"evaluate": evaluate})
+    job = _submit(app, "evaluate_positions", {"name": "first"})
+    assert _wait_done(app, job["job_id"])
+    status, body = app.handle(
+        "GET",
+        f"/jobs/{job['job_id']}",
+        {"Authorization": "Bearer secret"},
+        b"",
+    )
+    assert status == 200
+    assert any(line == "remote batch first" for line in body["logs"])
+    status, again = app.handle(
+        "GET",
+        f"/jobs/{job['job_id']}?after={body['log_next']}",
+        {"Authorization": "Bearer secret"},
+        b"",
+    )
+    assert status == 200
+    assert again["logs"] == []
+
+
+def test_log_buffer_reports_a_gap_when_lines_were_dropped() -> None:
+    from chess_teacher.pipelines.neural_network.engine_worker_app import Job
+
+    job = Job(job_id="1", op="fit", lane="train", payload={})
+    for index in range(2001):
+        job.add_log(f"line {index}")
+    logs, nxt = job.logs_after(0)
+    assert nxt == 2001
+    assert logs[0].startswith("... skipped ")
+    assert logs[-1] == "line 2000"
 
 
 def test_client_sees_busy_from_a_live_server() -> None:

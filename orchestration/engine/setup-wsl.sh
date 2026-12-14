@@ -24,6 +24,13 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 systemctl enable --now docker
 
+if [[ -n "${SUDO_USER:-}" && "$SUDO_USER" != root ]]; then
+  sudoers=/etc/sudoers.d/chess-teacher-engine
+  printf '%s ALL=(root) NOPASSWD: /usr/bin/docker\n' "$SUDO_USER" > "$sudoers"
+  chmod 440 "$sudoers"
+  visudo -cf "$sudoers" >/dev/null
+fi
+
 if [[ ! -f engine.env ]]; then
   cp engine.env.example engine.env
   chmod 600 engine.env

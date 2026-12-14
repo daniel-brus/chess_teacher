@@ -1,6 +1,8 @@
 """Send a fit or score to the laptop and bring the ``.keras`` file back.
 
-The batch is a pickle object in Backblaze. The worker has no storage credentials.
+The batch is a versioned JSON document when the laptop advertises contracts.
+An older laptop still receives a pickle, and that path still requires the same
+build id. The worker has no storage credentials.
 """
 
 from __future__ import annotations
@@ -10,6 +12,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from chess_teacher.pipelines.neural_network.create_training_set import TrainingDatum
+from chess_teacher.pipelines.neural_network.engine_batch import encode_batch
+from chess_teacher.pipelines.neural_network.engine_contract import choose_contract
 from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
 from chess_teacher.pipelines.neural_network.training_slot import PartialTrainingError
 from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S, EngineWorkerClient
@@ -28,10 +33,9 @@ def remote_fit(
     parent_weights: Path | None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fit on the laptop. Returns the downloaded model path and metrics."""
-    batch_key = f"{_PREFIX}/{run_id}/train.pkl"
+    batch_key, contract_fields = _store_batch(client, storage, f"{_PREFIX}/{run_id}/train", datums)
     parent_key = f"{_PREFIX}/{run_id}/parent.keras"
     model_key = f"{_PREFIX}/{run_id}/model.keras"
-    _put_pickle(storage, batch_key, datums)
     parent_url = None
     if parent_weights is not None:
         storage.write_bytes(parent_key, parent_weights.read_bytes(), overwrite=True)
@@ -40,6 +44,7 @@ def remote_fit(
         "batch_url": _require_get(storage, batch_key),
         "parent_url": parent_url,
         "model_put_url": _require_put(storage, model_key),
+        **contract_fields,
     }
     try:
         result = client.run("fit", payload, idempotency_key=f"{run_id}:fit")
@@ -60,10 +65,9 @@ def remote_score(
     model_path: Path,
     parent_weights: Path | None,
 ) -> tuple[EvalMetrics | None, EvalMetrics | None]:
-    batch_key = f"{_PREFIX}/{run_id}/eval.pkl"
+    batch_key, contract_fields = _store_batch(client, storage, f"{_PREFIX}/{run_id}/eval", datums)
     model_key = f"{_PREFIX}/{run_id}/candidate.keras"
     parent_key = f"{_PREFIX}/{run_id}/score-parent.keras"
-    _put_pickle(storage, batch_key, datums)
     storage.write_bytes(model_key, model_path.read_bytes(), overwrite=True)
     parent_url = None
     if parent_weights is not None:
@@ -73,6 +77,7 @@ def remote_score(
         "batch_url": _require_get(storage, batch_key),
         "model_url": _require_get(storage, model_key),
         "parent_url": parent_url,
+        **contract_fields,
     }
     try:
         result = client.run("score", payload, idempotency_key=f"{run_id}:score")
@@ -91,13 +96,15 @@ def remote_score_weights(
     datums: list[Any],
     weights_path: Path,
 ) -> EvalMetrics | None:
-    batch_key = f"{_PREFIX}/{run_id}/baseline-eval.pkl"
+    batch_key, contract_fields = _store_batch(
+        client, storage, f"{_PREFIX}/{run_id}/baseline-eval", datums
+    )
     weights_key = f"{_PREFIX}/{run_id}/baseline.keras"
-    _put_pickle(storage, batch_key, datums)
     storage.write_bytes(weights_key, weights_path.read_bytes(), overwrite=True)
     payload = {
         "batch_url": _require_get(storage, batch_key),
         "weights_url": _require_get(storage, weights_key),
+        **contract_fields,
     }
     try:
         result = client.run(
@@ -110,6 +117,26 @@ def remote_score_weights(
     if not isinstance(result, dict):
         raise PartialTrainingError("score_weights did not return metrics")
     return _metrics(result.get("metrics"))
+
+
+def _store_batch(
+    client: EngineWorkerClient,
+    storage: ObjectStorage,
+    key_stem: str,
+    datums: list[Any],
+) -> tuple[str, dict[str, int]]:
+    chosen = choose_contract(client.health().get("contracts"))
+    if chosen is None:
+        client.assert_same_build()
+        key = f"{key_stem}.pkl"
+        _put_pickle(storage, key, datums)
+        return key, {}
+    key = f"{key_stem}.batch"
+    rows = [datum for datum in datums if isinstance(datum, TrainingDatum)]
+    if len(rows) != len(datums):
+        raise PartialTrainingError("training batch contains a row that is not a TrainingDatum")
+    storage.write_bytes(key, encode_batch(rows, chosen), overwrite=True)
+    return key, {"batch_contract": chosen["batch"]}
 
 
 def _put_pickle(storage: ObjectStorage, key: str, datums: list[Any]) -> None:

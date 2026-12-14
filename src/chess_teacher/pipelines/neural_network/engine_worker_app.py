@@ -7,6 +7,7 @@ runs in a child started by module name. Tests pass ``runners`` and never spawn.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
 import uuid
@@ -16,7 +17,9 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from chess_teacher.pipelines.neural_network.engine_contract import advertised_contracts
 from chess_teacher.pipelines.neural_network.engine_worker_lanes import admit, lane_for
+from chess_teacher.pipelines.neural_network.engine_worker_log import engine_log_sink
 from chess_teacher.utils.engine_worker.client import build_id
 from chess_teacher.utils.env_utils import get_optional_env_variable
 from chess_teacher.utils.logging import get_logger
@@ -25,6 +28,8 @@ logger = get_logger()
 
 PLAY_IDLE_S = 30 * 60
 _MAX_BODY = 2_000_000
+_LOG_KEEP = 2000
+_LOG_LINE = 500
 
 Runner = Callable[[str, dict[str, Any]], Any]
 
@@ -39,6 +44,31 @@ class Job:
     result: Any = None
     error: str | None = None
     created: float = field(default_factory=time.monotonic)
+    log_lines: deque[tuple[int, str]] = field(default_factory=deque)
+    log_seq: int = 0
+
+    def add_log(self, line: str) -> None:
+        text = line.strip().replace("\x00", "")
+        if not text:
+            return
+        if len(text) > _LOG_LINE:
+            text = text[:_LOG_LINE]
+        self.log_seq += 1
+        self.log_lines.append((self.log_seq, text))
+        while len(self.log_lines) > _LOG_KEEP:
+            self.log_lines.popleft()
+
+    def logs_after(self, after: int) -> tuple[list[str], int]:
+        lines: list[str] = []
+        noted_gap = False
+        for seq, text in self.log_lines:
+            if seq <= after:
+                continue
+            if not noted_gap and seq > after + 1:
+                lines.append(f"... skipped {seq - after - 1} engine log lines")
+                noted_gap = True
+            lines.append(text)
+        return lines, self.log_seq
 
 
 class EngineWorkerApp:
@@ -72,6 +102,7 @@ class EngineWorkerApp:
         ]
         for thread in self._threads:
             thread.start()
+        _install_engine_log_handler()
 
     def handle(
         self, method: str, path: str, headers: dict[str, str], body: bytes
@@ -125,6 +156,7 @@ class EngineWorkerApp:
             "build_id": build_id(),
             "stockfish_path": get_optional_env_variable("STOCKFISH_PATH"),
             "lanes": lanes,
+            "contracts": advertised_contracts(),
         }
 
     def _submit(self, body: bytes) -> tuple[int, dict[str, Any]]:
@@ -157,16 +189,21 @@ class EngineWorkerApp:
         logger.info("Engine job queued op=%s lane=%s id=%s", op, lane.name, job.job_id)
         return 202, {"job_id": job.job_id, "state": job.state}
 
-    def _poll(self, job_id: str) -> tuple[int, dict[str, Any]]:
+    def _poll(self, job_path: str) -> tuple[int, dict[str, Any]]:
+        job_id, _, query = job_path.partition("?")
+        after = _after_cursor(query)
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None:
                 return 404, {"error": f"unknown job {job_id}"}
+            logs, log_next = job.logs_after(after)
             return 200, {
                 "job_id": job.job_id,
                 "state": job.state,
                 "result": job.result,
                 "error": job.error,
+                "logs": logs,
+                "log_next": log_next,
             }
 
     def _play(self, body: bytes) -> tuple[int, dict[str, Any]]:
@@ -234,25 +271,38 @@ class EngineWorkerApp:
             lane_name = job.lane
         runner = self._runners.get(lane_name)
         started = time.monotonic()
+        result: Any = None
+        state = "failed"
+        error: str | None = "engine job did not finish"
+        token = engine_log_sink.set(lambda line: self._append_log(job_id, line))
         try:
-            if runner is None:
-                raise RuntimeError(f"no runner for {lane_name}")
-            result = runner(op, payload)
-            state = "succeeded"
-            error = None
-        except Exception as exc:
-            result = None
-            state = "failed"
-            error = f"{type(exc).__name__}: {exc}"
-            logger.warning("Engine job failed op=%s error=%s", op, type(exc).__name__)
-        elapsed = time.monotonic() - started
+            try:
+                if runner is None:
+                    raise RuntimeError(f"no runner for {lane_name}")
+                result = runner(op, payload)
+                state = "succeeded"
+                error = None
+            except Exception as exc:
+                result = None
+                state = "failed"
+                error = f"{type(exc).__name__}: {exc}"
+                logger.warning("Engine job failed op=%s error=%s", op, type(exc).__name__)
+            elapsed = time.monotonic() - started
+            logger.info("Engine job finished op=%s state=%s duration_s=%.2f", op, state, elapsed)
+        finally:
+            engine_log_sink.reset(token)
+            with self._lock:
+                job = self._jobs[job_id]
+                job.state = state
+                job.result = result
+                job.error = error
+                self._running[lane_name] = max(0, self._running[lane_name] - 1)
+
+    def _append_log(self, job_id: str, line: str) -> None:
         with self._lock:
-            job = self._jobs[job_id]
-            job.state = state
-            job.result = result
-            job.error = error
-            self._running[lane_name] = max(0, self._running[lane_name] - 1)
-        logger.info("Engine job finished op=%s state=%s duration_s=%.2f", op, state, elapsed)
+            job = self._jobs.get(job_id)
+            if job is not None:
+                job.add_log(line)
 
     def _expire_play(self) -> None:
         with self._lock:
@@ -268,6 +318,36 @@ class EngineWorkerApp:
             except Exception:
                 logger.warning("Play idle unload failed", exc_info=True)
         logger.info("Play model unloaded after idle")
+
+
+class _EngineLogHandler(logging.Handler):
+    """Copy records from the drain thread onto the job the poll will return."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        sink = engine_log_sink.get()
+        if sink is None:
+            return
+        try:
+            sink(record.getMessage())
+        except Exception:
+            return
+
+
+def _install_engine_log_handler() -> None:
+    parent = logging.getLogger("chess_teacher")
+    if any(isinstance(handler, _EngineLogHandler) for handler in parent.handlers):
+        return
+    parent.addHandler(_EngineLogHandler())
+
+
+def _after_cursor(query: str) -> int:
+    for part in query.split("&"):
+        if not part.startswith("after="):
+            continue
+        raw = part.removeprefix("after=")
+        if raw.isdigit():
+            return int(raw)
+    return 0
 
 
 def serve(token: str, host: str, port: int, runners: dict[str, Runner] | None = None) -> None:
