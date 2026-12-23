@@ -248,19 +248,25 @@ def arena_table_records(progress: TrainingProgress, user_id: str) -> list[dict[s
     """One row per visible model, newest training first. Unrated models stay listed."""
     ratings = rating_by_bot_id(progress)
     rows: list[tuple[datetime, str, dict[str, object]]] = []
-    for model in progress.baselines:
-        rating = ratings.get(baseline_bot_id(model.version))
+    for baseline in progress.baselines:
+        rating = ratings.get(baseline_bot_id(baseline.version))
         rows.append((
-            model.trained_at,
-            model.version,
-            _arena_row("Baseline", model.version, model.status, model.trained_at, rating),
+            baseline.trained_at,
+            baseline.version,
+            _arena_row(
+                "Baseline",
+                baseline.version,
+                baseline.status,
+                baseline.trained_at,
+                rating,
+            ),
         ))
-    for model in progress.personals:
-        rating = ratings.get(personal_bot_id(user_id, model.version))
+    for personal in progress.personals:
+        rating = ratings.get(personal_bot_id(user_id, personal.version))
         rows.append((
-            model.trained_at,
-            model.version,
-            _arena_row("Mine", model.version, model.status, model.trained_at, rating),
+            personal.trained_at,
+            personal.version,
+            _arena_row("Mine", personal.version, personal.status, personal.trained_at, rating),
         ))
     rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
     return [record for _trained, _version, record in rows]
