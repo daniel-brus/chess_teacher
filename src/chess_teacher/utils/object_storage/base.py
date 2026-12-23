@@ -39,6 +39,14 @@ class ObjectStorage(ABC):
         """Read an object's raw bytes, or ``None`` if the object does not exist."""
         pass
 
+    def exists(self, key: str) -> bool:
+        """Return whether ``key`` exists without requiring callers to download it.
+
+        Backends that can check metadata should override this. The default reads
+        the object, which is correct but downloads the body.
+        """
+        return self.read_bytes(key) is not None
+
     @abstractmethod
     def write_bytes(self, key: str, data: bytes, *, overwrite: bool = False) -> None:
         """Write raw bytes to an object."""
@@ -76,11 +84,11 @@ class ObjectStorage(ABC):
     def move_verified(self, source_key: str, dest_key: str, *, overwrite: bool = False) -> None:
         """Move an object and ensure the source key no longer exists afterward."""
         self.move(source_key, dest_key, overwrite=overwrite)
-        if self.read_bytes(dest_key) is None:
+        if not self.exists(dest_key):
             raise FileError(f"Destination missing after move: {dest_key!r}")
-        if self.read_bytes(source_key) is not None:
+        if self.exists(source_key):
             self.delete(source_key, missing_ok=False)
-        if self.read_bytes(source_key) is not None:
+        if self.exists(source_key):
             raise FileError(f"Source object still present after move: {source_key!r}")
 
     @abstractmethod

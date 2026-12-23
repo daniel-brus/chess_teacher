@@ -117,6 +117,18 @@ class S3ObjectStorage(ObjectStorage):
         )
         return data
 
+    def exists(self, key: str) -> bool:
+        """Return whether ``key`` exists. Uses HEAD so the object body is not downloaded."""
+        full_key = self._full_key(key)
+        try:
+            self._client.head_object(Bucket=self.bucket, Key=full_key)
+        except ClientError as e:
+            if self._is_not_found(e):
+                self.logger.debug("S3 HEAD miss bucket=%s key=%s", self.bucket, key)
+                return False
+            self.logger.log_and_raise(FileError(f"Could not check {key}: {e}"))
+        return True
+
     def write_bytes(self, key: str, data: bytes, *, overwrite: bool = False) -> None:
         full_key = self._full_key(key)
         if not overwrite:

@@ -57,6 +57,30 @@ def test_save_rejects_invalid_image_bytes(storage: FilesystemObjectStorage) -> N
         service.save(user_id="user123", data=b"not-an-image", original_filename="photo.png")
 
 
+def test_upload_download_link_is_reused_within_a_session(
+    storage: FilesystemObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import streamlit as st
+
+    monkeypatch.setattr(st, "session_state", {})
+    calls: list[str] = []
+
+    def fake_presign(key: str, *, expires_in: int = 3600) -> str:
+        calls.append(key)
+        return f"https://example.test/{key}?n={len(calls)}&ttl={expires_in}"
+
+    monkeypatch.setattr(storage, "presigned_get_url", fake_presign)
+    service = ProfilePictureService(storage=storage)
+    picture = "upload:user123.png"
+
+    first = service.picture_img_src(picture)
+    second = service.picture_img_src(picture)
+
+    assert first == second
+    assert calls == ["assets/profile_pictures/user123.png"]
+
+
 def test_compress_resizes_large_jpeg() -> None:
     original = _raster_bytes("JPEG", size=900)
     compressed = prepare_profile_upload_bytes(original, suffix=".jpg")

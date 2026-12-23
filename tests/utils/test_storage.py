@@ -139,3 +139,32 @@ def test_move_verified_clears_source(storage: FilesystemObjectStorage) -> None:
     storage.move_verified("ingested/a.jsonl", "processed/a.jsonl")
     assert storage.read_bytes("ingested/a.jsonl") is None
     assert storage.read_bytes("processed/a.jsonl") == b"{}\n"
+
+
+def test_exists_does_not_read_the_object(
+    storage: FilesystemObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage.write_bytes("ingested/a.jsonl", b"{}\n")
+
+    def fail_read(key: str) -> bytes | None:
+        raise AssertionError(f"exists downloaded {key}")
+
+    monkeypatch.setattr(storage, "read_bytes", fail_read)
+    assert storage.exists("ingested/a.jsonl") is True
+    assert storage.exists("ingested/missing.jsonl") is False
+
+
+def test_move_verified_does_not_download_objects(
+    storage: FilesystemObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage.write_bytes("ingested/a.jsonl", b"{}\n")
+
+    def fail_read(key: str) -> bytes | None:
+        raise AssertionError(f"move_verified downloaded {key}")
+
+    monkeypatch.setattr(storage, "read_bytes", fail_read)
+    storage.move_verified("ingested/a.jsonl", "processed/a.jsonl")
+    assert storage.exists("ingested/a.jsonl") is False
+    assert storage.exists("processed/a.jsonl") is True

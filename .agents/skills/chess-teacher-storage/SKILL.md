@@ -94,7 +94,7 @@ On Windows (PowerShell), same commands with `.venv\Scripts\python.exe` if the ve
 | "List raw log segment keys" | `list logs/python/buffer` |
 | "Search or parse log content" | Use **chess-teacher-logs** (storage lists keys only) |
 
-Interpret `exists`: `exists: true` means the object is present.
+Interpret `exists`: `exists: true` means the object is present. The check asks whether the key exists and does not download the object body.
 Interpret `any-under`: `any: true` means at least one key starts with that prefix (empty prefix at root lists everything).
 Interpret `children`: `folders` are immediate sub-prefixes; `files` are objects directly under the prefix (no `/` in the remainder).
 

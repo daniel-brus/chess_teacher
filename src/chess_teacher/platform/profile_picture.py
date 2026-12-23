@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import TypeGuard
 
@@ -19,7 +20,11 @@ _UPLOAD_PREFIX = "upload:"
 _ASSET_PREFIX = "asset:"
 _UPLOAD_STORAGE_PREFIX = "assets/profile_pictures"
 _UPLOAD_URI_SESSION_KEY = "_chess_teacher_upload_data_uri_cache"
+_UPLOAD_URL_SESSION_KEY = "_chess_teacher_upload_url_cache"
 _PRESIGNED_URL_EXPIRES_IN = 3600
+# Refresh a cached download link before it expires, so a page left open does not
+# hand the browser a URL that is about to die.
+_PRESIGNED_URL_REFRESH_MARGIN_S = 300
 _APP_LOGO_ASSET_FILES: dict[AppLogoVariant, str] = {
     "black": "app-logo-black.svg",
     "white": "app-logo-white.svg",
@@ -32,7 +37,7 @@ _RASTER_UPLOAD_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 
 
 def clear_upload_image_cache(picture: str | None = None) -> None:
-    """Drop cached upload data URIs from the active Streamlit session."""
+    """Drop cached upload data URIs and download links from the active Streamlit session."""
     try:
         import streamlit as st
     except ImportError:
@@ -40,11 +45,13 @@ def clear_upload_image_cache(picture: str | None = None) -> None:
 
     if picture is None:
         st.session_state.pop(_UPLOAD_URI_SESSION_KEY, None)
+        st.session_state.pop(_UPLOAD_URL_SESSION_KEY, None)
         return
 
-    cache = st.session_state.get(_UPLOAD_URI_SESSION_KEY)
-    if isinstance(cache, dict):
-        cache.pop(picture, None)
+    for cache_key in (_UPLOAD_URI_SESSION_KEY, _UPLOAD_URL_SESSION_KEY):
+        cache = st.session_state.get(cache_key)
+        if isinstance(cache, dict):
+            cache.pop(picture, None)
 
 
 def prepare_profile_upload_bytes(data: bytes, *, suffix: str) -> bytes:
@@ -264,11 +271,51 @@ class ProfilePictureService:
         return data_uri
 
     def _resolve_upload_url(self, picture: str | None) -> str | None:
-        """Presigned HTTPS URL for an upload when the storage backend supports it."""
+        """Presigned HTTPS URL for an upload when the storage backend supports it.
+
+        The same link is reused for the Streamlit session until shortly before it
+        expires. A new signature on every page draw makes the browser download the
+        image again, and each of those downloads counts as a storage read.
+        """
         if not self.is_upload(picture):
             return None
+        cached = self._session_upload_url(picture)
+        if cached is not None:
+            return cached
         key = self._object_key(self._upload_object_key(picture))
-        return self._storage.presigned_get_url(key, expires_in=_PRESIGNED_URL_EXPIRES_IN)
+        url = self._storage.presigned_get_url(key, expires_in=_PRESIGNED_URL_EXPIRES_IN)
+        if url:
+            self._store_session_upload_url(picture, url)
+        return url
+
+    def _session_upload_url(self, picture: str) -> str | None:
+        try:
+            import streamlit as st
+        except ImportError:
+            return None
+
+        cache = st.session_state.get(_UPLOAD_URL_SESSION_KEY)
+        if not isinstance(cache, dict):
+            return None
+        entry = cache.get(picture)
+        if not isinstance(entry, tuple) or len(entry) != 2:
+            return None
+        url, expires_at = entry
+        if not isinstance(url, str) or not isinstance(expires_at, int | float):
+            return None
+        if time.time() >= float(expires_at) - _PRESIGNED_URL_REFRESH_MARGIN_S:
+            return None
+        return url
+
+    def _store_session_upload_url(self, picture: str, url: str) -> None:
+        try:
+            import streamlit as st
+        except ImportError:
+            return
+
+        cache = st.session_state.setdefault(_UPLOAD_URL_SESSION_KEY, {})
+        if isinstance(cache, dict):
+            cache[picture] = (url, time.time() + _PRESIGNED_URL_EXPIRES_IN)
 
 
 profile_pictures = ProfilePictureService()
