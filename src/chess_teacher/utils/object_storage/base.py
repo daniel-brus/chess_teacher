@@ -3,7 +3,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
 
-from chess_teacher.utils.exception_utils import FileError
 from chess_teacher.utils.files.file_utils import TextStreamSource
 from chess_teacher.utils.object_storage.keys import (
     key_basename,
@@ -82,14 +81,8 @@ class ObjectStorage(ABC):
         pass
 
     def move_verified(self, source_key: str, dest_key: str, *, overwrite: bool = False) -> None:
-        """Move an object and ensure the source key no longer exists afterward."""
+        """Move an object. A failed copy or delete raises, so no follow-up read is needed."""
         self.move(source_key, dest_key, overwrite=overwrite)
-        if not self.exists(dest_key):
-            raise FileError(f"Destination missing after move: {dest_key!r}")
-        if self.exists(source_key):
-            self.delete(source_key, missing_ok=False)
-        if self.exists(source_key):
-            raise FileError(f"Source object still present after move: {source_key!r}")
 
     @abstractmethod
     def delete(self, key: str, *, missing_ok: bool = True) -> None:

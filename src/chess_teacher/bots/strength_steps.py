@@ -77,15 +77,18 @@ def _remote_match(request: StrengthRequest, weights_uri: str) -> SubjectMatch:
     from uuid import uuid4
 
     from chess_teacher.bots.arena import FinishedGame, RatingFit, SubjectMatch
+    from chess_teacher.pipelines.neural_network.keras_weights import presign_keras_weights_url
     from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
     from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S, EngineWorkerClient
     from chess_teacher.utils.object_storage.factory import get_raw_storage
 
-    path = MLflowTracker().require_keras_weights(weights_uri)
-    storage = get_raw_storage()
-    key = f"engine-worker/strength/{uuid4().hex}.keras"
-    storage.write_bytes(key, path.read_bytes(), overwrite=True)
-    url = storage.presigned_get_url(key, expires_in=PRESIGN_TTL_S)
+    url = presign_keras_weights_url(weights_uri, expires_in=PRESIGN_TTL_S)
+    if not url:
+        path = MLflowTracker().require_keras_weights(weights_uri)
+        storage = get_raw_storage()
+        key = f"engine-worker/strength/{uuid4().hex}.keras"
+        storage.write_bytes(key, path.read_bytes(), overwrite=True)
+        url = storage.presigned_get_url(key, expires_in=PRESIGN_TTL_S)
     if not url:
         raise RuntimeError("storage cannot presign the strength model")
     result = EngineWorkerClient().run(

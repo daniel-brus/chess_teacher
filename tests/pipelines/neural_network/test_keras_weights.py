@@ -9,6 +9,7 @@ import pytest
 
 from chess_teacher.pipelines.neural_network.keras_weights import (
     parse_s3_uri,
+    presign_keras_weights_url,
     resolve_keras_weights_path,
     s3_key_to_storage_relative,
 )
@@ -50,3 +51,23 @@ def test_resolve_keras_weights_s3_file(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert path.is_file()
     assert path.read_bytes() == b"keras-bytes"
     storage.read_bytes.assert_called_once_with("mlflow/run/model.keras")
+
+
+def test_presign_keras_weights_url_does_not_download(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uri = "s3://chess-teacher/chess-teacher/mlflow/run/model.keras"
+    storage = MagicMock()
+    storage.presigned_get_url.return_value = "https://example.test/model.keras"
+
+    monkeypatch.setenv("S3_BUCKET", "chess-teacher")
+    monkeypatch.setenv("STORAGE_ROOT", "chess-teacher")
+    monkeypatch.setenv("S3_ENDPOINT_URL", "http://localhost:9000")
+    monkeypatch.setenv("S3_ACCESS_KEY_ID", "key")
+    monkeypatch.setenv("S3_SECRET_ACCESS_KEY", "secret")
+
+    url = presign_keras_weights_url(uri, expires_in=60, storage=storage)
+    assert url == "https://example.test/model.keras"
+    storage.presigned_get_url.assert_called_once_with("mlflow/run/model.keras", expires_in=60)
+    storage.read_bytes.assert_not_called()
+    storage.write_bytes.assert_not_called()

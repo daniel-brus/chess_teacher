@@ -168,3 +168,17 @@ def test_move_verified_does_not_download_objects(
     storage.move_verified("ingested/a.jsonl", "processed/a.jsonl")
     assert storage.exists("ingested/a.jsonl") is False
     assert storage.exists("processed/a.jsonl") is True
+
+
+def test_move_verified_does_not_recheck_keys(
+    storage: FilesystemObjectStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage.write_bytes("ingested/a.jsonl", b"{}\n")
+
+    def fail_exists(key: str) -> bool:
+        raise AssertionError(f"move_verified rechecked {key}")
+
+    monkeypatch.setattr(storage, "exists", fail_exists)
+    storage.move_verified("ingested/a.jsonl", "processed/a.jsonl")
+    assert storage.read_bytes("processed/a.jsonl") == b"{}\n"
