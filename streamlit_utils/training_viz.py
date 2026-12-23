@@ -26,7 +26,11 @@ from chess_teacher.pipelines.neural_network.training_progress import (
     rating_by_bot_id,
     score_table_records,
 )
-from streamlit_utils.training_chart import build_score_chart
+from streamlit_utils.training_chart import (
+    accuracy_needs_own_chart,
+    build_accuracy_chart,
+    build_score_chart,
+)
 from streamlit_utils.training_lineage import render_lineage
 
 
@@ -75,17 +79,30 @@ def render_training_body(
     st.subheader("Scores")
     selection = selection_widgets()
     points = chart_points(progress, selection)
-    chart = build_score_chart(points)
+    split_accuracy = accuracy_needs_own_chart(points)
+    chart_points_for_main = (
+        [point for point in points if point.axis is not ScoreAxis.ACCURACY]
+        if split_accuracy
+        else points
+    )
+    chart = build_score_chart(chart_points_for_main)
     if chart is None:
         st.info("No scores for the selected lines.")
     else:
-        has_accuracy = any(point.axis is ScoreAxis.ACCURACY for point in points)
-        has_pawns = any(point.axis is ScoreAxis.PAWNS for point in points)
-        if has_accuracy and has_pawns:
-            st.caption(
-                "Solid lines are accuracy, on the left. Dashed lines are the pawn gap, on the right."
-            )
+        st.caption(
+            "Dashed lines are the baseline. Solid lines are yours. "
+            "Each metric has its own color. Squares are the left axis. "
+            "Circles are the right axis, drawn lighter. "
+            "Elo bars show the standard error."
+        )
         st.altair_chart(chart, width="stretch")
+        if split_accuracy:
+            st.caption(
+                "Accuracy is on its own chart. Elo and the pawn gap already use both axes."
+            )
+            accuracy_chart = build_accuracy_chart(points)
+            if accuracy_chart is not None:
+                st.altair_chart(accuracy_chart, width="stretch")
 
     st.subheader("Lineage")
     st.caption(

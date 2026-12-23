@@ -41,7 +41,10 @@ def _selection_from_widgets() -> SeriesSelection:
         "Metrics",
         options=[label for _kind, label in METRIC_OPTIONS],
         default=_labels(METRIC_OPTIONS, defaults.metrics),
-        help="Turn any combination on. Accuracy lines share an axis. Pawn-gap lines use the other axis.",
+        help=(
+            "Elo and the pawn gap are on by default. "
+            "Top-1, top-3, and the median gap can be added."
+        ),
     )
     slice_col, weight_col = st.columns(2)
     slice_labels = slice_col.multiselect(
@@ -49,7 +52,9 @@ def _selection_from_widgets() -> SeriesSelection:
         options=[label for _kind, label in SLICE_OPTIONS],
         default=_labels(SLICE_OPTIONS, defaults.slices),
         help=(
-            "Applies to top-1 and top-3. Agree means the labeled move was Stockfish's best. "
+            "Applies to top-1 and top-3. The default is the full eval set. "
+            "Agree and disagree stay off until you select them. "
+            "Agree means the labeled move was Stockfish's best. "
             "The pawn gap always uses the full eval set."
         ),
     )

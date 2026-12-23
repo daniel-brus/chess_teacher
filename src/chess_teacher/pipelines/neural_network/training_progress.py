@@ -31,6 +31,7 @@ class SubjectKind(StrEnum):
 
 
 class MetricKind(StrEnum):
+    ELO = "elo"
     TOP1 = "top1"
     TOP3 = "top3"
     SF_MEAN = "sf_mean"
@@ -49,6 +50,7 @@ class WeightKind(StrEnum):
 
 
 class ScoreAxis(StrEnum):
+    ELO = "elo"
     ACCURACY = "accuracy"
     PAWNS = "pawns"
 
@@ -58,6 +60,7 @@ SUBJECT_OPTIONS: tuple[tuple[SubjectKind, str], ...] = (
     (SubjectKind.MINE, "Mine"),
 )
 METRIC_OPTIONS: tuple[tuple[MetricKind, str], ...] = (
+    (MetricKind.ELO, "Elo"),
     (MetricKind.TOP1, "Top-1"),
     (MetricKind.TOP3, "Top-3"),
     (MetricKind.SF_MEAN, "SF mean gap"),
@@ -132,8 +135,8 @@ class SeriesSelection:
     def default(cls) -> SeriesSelection:
         return cls(
             subjects=frozenset({SubjectKind.BASELINE, SubjectKind.MINE}),
-            metrics=frozenset({MetricKind.TOP1, MetricKind.SF_MEAN}),
-            slices=frozenset({SliceKind.OVERALL, SliceKind.DISAGREE}),
+            metrics=frozenset({MetricKind.ELO, MetricKind.SF_MEAN}),
+            slices=frozenset({SliceKind.OVERALL}),
             weights=frozenset({WeightKind.UNWEIGHTED}),
         )
 
@@ -156,6 +159,9 @@ class ChartPoint:
     version: str
     status: str
     n_eval: int
+    metric: str
+    subject: str
+    stderr: float | None = None
 
 
 @dataclass(frozen=True)
@@ -343,6 +349,9 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
     slices = [slice_kind for slice_kind in _SLICE_ORDER if slice_kind in selection.slices]
     weights = [weight for weight in _WEIGHT_ORDER if weight in selection.weights]
     points: list[ChartPoint] = []
+    if MetricKind.ELO in selection.metrics:
+        points.extend(_elo_points(progress, selection))
+    score_metrics = [metric for metric in metrics if metric is not MetricKind.ELO]
     for score in progress.scores:
         subject = SubjectKind.BASELINE if score.user_id is None else SubjectKind.MINE
         if subject not in selection.subjects:
@@ -351,7 +360,7 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
         if model is None:
             continue
         status = _STATUS_LABEL.get(model.status, "Candidate")
-        for metric in metrics:
+        for metric in score_metrics:
             for weight in weights:
                 if metric in _TOPK_METRICS:
                     for slice_kind in slices:
@@ -367,6 +376,8 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
                                 value,
                                 ScoreAxis.ACCURACY,
                                 status,
+                                metric=_METRIC_LABEL[metric],
+                                subject=_SUBJECT_LABEL[subject],
                             )
                         )
                     continue
@@ -380,6 +391,8 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
                         value,
                         ScoreAxis.PAWNS,
                         status,
+                        metric=_METRIC_LABEL[metric],
+                        subject=_SUBJECT_LABEL[subject],
                     )
                 )
     points.sort(key=lambda point: (point.series, point.scored_at, point.version))
@@ -457,12 +470,58 @@ def _model_for_score(
     return personals.get(score.model_id)
 
 
+def _elo_points(progress: TrainingProgress, selection: SeriesSelection) -> list[ChartPoint]:
+    ratings = rating_by_bot_id(progress)
+    points: list[ChartPoint] = []
+    if SubjectKind.BASELINE in selection.subjects:
+        for baseline in progress.baselines:
+            rating = ratings.get(baseline_bot_id(baseline.version))
+            if rating is None:
+                continue
+            points.append(
+                _elo_point(rating, baseline.version, baseline.status, SubjectKind.BASELINE)
+            )
+    if SubjectKind.MINE in selection.subjects:
+        for personal in progress.personals:
+            rating = ratings.get(personal_bot_id(personal.user_id, personal.version))
+            if rating is None:
+                continue
+            points.append(
+                _elo_point(rating, personal.version, personal.status, SubjectKind.MINE)
+            )
+    return points
+
+
+def _elo_point(
+    rating: StrengthRating,
+    version: str,
+    status: BaselineModelStatus,
+    subject: SubjectKind,
+) -> ChartPoint:
+    label = series_label(subject, MetricKind.ELO, None, WeightKind.UNWEIGHTED)
+    return ChartPoint(
+        scored_at=rating.computed_at,
+        series=label,
+        value=rating.elo,
+        axis=ScoreAxis.ELO,
+        version=version,
+        status=_STATUS_LABEL.get(status, "Candidate"),
+        n_eval=rating.games_used,
+        metric=_METRIC_LABEL[MetricKind.ELO],
+        subject=_SUBJECT_LABEL[subject],
+        stderr=rating.stderr,
+    )
+
+
 def _point(
     score: TrainingScore,
     series: str,
     value: float,
     axis: ScoreAxis,
     status: str,
+    *,
+    metric: str,
+    subject: str,
 ) -> ChartPoint:
     return ChartPoint(
         scored_at=score.scored_at,
@@ -472,6 +531,8 @@ def _point(
         version=score.version,
         status=status,
         n_eval=score.n_eval,
+        metric=metric,
+        subject=subject,
     )
 
 
