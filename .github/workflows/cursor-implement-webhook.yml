@@ -29,14 +29,23 @@ jobs:
             echo "Missing CURSOR_IMPLEMENT_WEBHOOK_URL or CURSOR_IMPLEMENT_WEBHOOK_SECRET"
             exit 1
           fi
-          BODY=$(python3 -c 'import json,os; ctx=(
-            f"Implement GitHub issue #{os.environ[\"ISSUE_NUMBER\"]}: "
-            f"{os.environ[\"ISSUE_TITLE\"]}. "
-            f"URL: {os.environ[\"ISSUE_URL\"]}. "
-            "Label agent-fix was just added. Follow "
-            ".agents/skills/chess-teacher-log-triage/AUTOMATION_IMPLEMENT.md. "
-            "Claim agent-fix → in-progress, open PR to develop with Fixes #N, never merge."
-          ); print(json.dumps({"context": ctx, "issue_number": int(os.environ["ISSUE_NUMBER"])}))')
+          # Single-quoted python -c so bash does not eat the JSON quotes.
+          BODY=$(python3 -c '
+          import json
+          import os
+
+          ctx = (
+              "Implement GitHub issue #{}: {}. URL: {}. "
+              "Label agent-fix was just added. Follow "
+              ".agents/skills/chess-teacher-log-triage/AUTOMATION_IMPLEMENT.md. "
+              "Claim agent-fix → in-progress, open PR to develop with Fixes #N, never merge."
+          ).format(
+              os.environ["ISSUE_NUMBER"],
+              os.environ["ISSUE_TITLE"],
+              os.environ["ISSUE_URL"],
+          )
+          print(json.dumps({"context": ctx, "issue_number": int(os.environ["ISSUE_NUMBER"])}))
+          ')
           curl -fsS -X POST "$WEBHOOK_URL" \
             -H "Authorization: Bearer ${WEBHOOK_SECRET}" \
             -H "Content-Type: application/json" \
