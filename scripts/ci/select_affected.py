@@ -426,6 +426,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    src = Path(__file__).resolve().parents[2] / "src"
+    if str(src) not in sys.path:
+        sys.path.insert(0, str(src))
     from chess_teacher.utils.process_utils import run_script_main
 
     run_script_main(main)
