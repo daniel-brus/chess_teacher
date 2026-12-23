@@ -53,6 +53,9 @@ class FilesystemObjectStorage(ObjectStorage):
         except OSError as e:
             self.logger.log_and_raise(FileError(f"Could not read {key}: {e}"))
 
+    def exists(self, key: str) -> bool:
+        return self._path_for_key(key).is_file()
+
     def write_bytes(self, key: str, data: bytes, *, overwrite: bool = False) -> None:
         path = self._path_for_key(key)
         ensure_destination_parent(path, logger=self.logger, error_type=FileError)
