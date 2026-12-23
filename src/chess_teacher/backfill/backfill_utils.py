@@ -37,7 +37,7 @@ def _destination_under_ingested(
     """Map an object under source_prefix to the same relative key under ingested_prefix."""
     relative = ObjectStorage.relative_key_under(source_key, source_prefix)
     destination = ObjectStorage.resolve_key(ingested_prefix, relative)
-    if overwrite or storage.read_bytes(destination) is None:
+    if overwrite or not storage.exists(destination):
         return destination
     return ObjectStorage.resolve_key(
         ingested_prefix,

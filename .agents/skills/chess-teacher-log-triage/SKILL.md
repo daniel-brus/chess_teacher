@@ -58,7 +58,7 @@ Channel `#chess-teacher-triage` (`C0CMEAGLX61`) — see [SLACK.md](SLACK.md).
 
 ## Automation contract (summary)
 
-1. Load state + locks; scan logs since `watermark_ts` (via **chess-teacher-logs** / GHA `gh`).
+1. Load state + locks; scan logs since `watermark_ts`. Read WARNING/ERROR/CRITICAL rows already loaded into Postgres (`logs.warning_error_logs`) with chess-teacher-vps `db-read`. Download S3 segments only from `logs/python/buffer/closed/`, which maintenance has not loaded yet. Do not re-download `processed/` log files. Also scan GHA with `gh`.
 2. For each open/reopen candidate: scout → High/Low/Judge debate → `eval-write` → Slack → `decide`.
 3. Run `list-open-issues` + `relevance-check` against this run's signature set.
 4. For each quiet issue (not seen this run): `ensure-issue --action comment` + Slack note ("not closing").

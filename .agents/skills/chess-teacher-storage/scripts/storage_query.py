@@ -112,8 +112,7 @@ def _cmd_children(args: argparse.Namespace, storage: ObjectStorage) -> dict[str,
 
 def _cmd_exists(args: argparse.Namespace, storage: ObjectStorage) -> dict[str, Any]:
     key = _normalize_prefix(args.key)
-    data = storage.read_bytes(key)
-    return {"key": key, "exists": data is not None}
+    return {"key": key, "exists": storage.exists(key)}
 
 
 def _cmd_any_under(args: argparse.Namespace, storage: ObjectStorage) -> dict[str, Any]:

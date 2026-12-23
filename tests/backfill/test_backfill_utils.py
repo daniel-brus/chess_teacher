@@ -27,6 +27,9 @@ class _Store:
     def read_bytes(self, key: str) -> bytes | None:
         return self.keys.get(key)
 
+    def exists(self, key: str) -> bool:
+        return key in self.keys
+
     def move_verified(self, source_key: str, dest_key: str, *, overwrite: bool = False) -> None:
         del overwrite
         self.moves.append((source_key, dest_key))
