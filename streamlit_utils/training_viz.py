@@ -91,8 +91,8 @@ def render_training_body(
     else:
         st.caption(
             "Dashed lines are the baseline. Solid lines are yours. "
-            "Each metric has its own color. Squares are the left axis. "
-            "Circles are the right axis, drawn lighter. "
+            "Each metric has its own color. Squares mark the left axis. "
+            "Circles mark the right axis, which is drawn lighter. "
             "Elo bars show the standard error."
         )
         st.altair_chart(chart, width="stretch")

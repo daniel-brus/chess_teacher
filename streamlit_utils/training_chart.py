@@ -29,12 +29,6 @@ _SUBJECT_DASH = {
     "Baseline": [7, 4],
     "Mine": [1, 0],
 }
-_AXIS_SHAPE = {
-    "left": "square",
-    "right": "circle",
-}
-
-
 def build_score_chart(points: Sequence[ChartPoint]) -> alt.Chart | alt.LayerChart | None:
     """Draw the selected lines. Elo stays on the left when it is present."""
     if not points:
@@ -43,25 +37,30 @@ def build_score_chart(points: Sequence[ChartPoint]) -> alt.Chart | alt.LayerChar
     left = [point for point in points if point.axis is left_axis]
     right = [point for point in points if right_axis is not None and point.axis is right_axis]
     drawn = {point.metric for point in points}
+    left_title = _axis_title(left_axis)
+    right_title = None if right_axis is None else _axis_title(right_axis)
+    axis_domain = [left_title] if right_title is None else [left_title, right_title]
     layers: list[alt.Chart] = []
     if left:
         layers.extend(
             _axis_layers(
                 left,
                 side="left",
-                title=_axis_title(left_axis),
+                title=left_title,
                 zero=left_axis is ScoreAxis.PAWNS,
                 drawn=drawn,
+                axis_domain=axis_domain,
             )
         )
-    if right and right_axis is not None:
+    if right and right_title is not None:
         layers.extend(
             _axis_layers(
                 right,
                 side="right",
-                title=_axis_title(right_axis),
+                title=right_title,
                 zero=right_axis is ScoreAxis.PAWNS,
                 drawn=drawn,
+                axis_domain=axis_domain,
             )
         )
     if not layers:
@@ -90,6 +89,7 @@ def build_accuracy_chart(points: Sequence[ChartPoint]) -> alt.Chart | alt.LayerC
         title="Accuracy",
         zero=False,
         drawn={point.metric for point in accuracy},
+        axis_domain=["Accuracy"],
     )
     if len(layers) == 1:
         return layers[0].properties(height=280)
@@ -126,8 +126,9 @@ def _axis_layers(
     title: str,
     zero: bool,
     drawn: set[str],
+    axis_domain: list[str],
 ) -> list[alt.Chart]:
-    frame = _frame(points, side=side)
+    frame = _frame(points, marker=title)
     opacity = 1.0 if side == "left" else 0.45
     y = alt.Y(
         "value:Q",
@@ -163,8 +164,11 @@ def _axis_layers(
     shape = alt.Shape(
         "marker:N",
         title="Axis",
-        scale=alt.Scale(domain=["left", "right"], range=["square", "circle"]),
-        legend=alt.Legend(orient="bottom", labelExpr="datum.label == 'left' ? 'Left axis' : 'Right axis'"),
+        scale=alt.Scale(
+            domain=axis_domain,
+            range=["square", "circle"][: len(axis_domain)],
+        ),
+        legend=alt.Legend(orient="bottom"),
     )
     line = (
         alt.Chart(frame)
@@ -204,13 +208,13 @@ def _axis_layers(
     return layers
 
 
-def _frame(points: Sequence[ChartPoint], *, side: str) -> pl.DataFrame:
+def _frame(points: Sequence[ChartPoint], *, marker: str) -> pl.DataFrame:
     return pl.DataFrame({
         "scored_at": [point.scored_at for point in points],
         "series": [point.series for point in points],
         "metric": [point.metric for point in points],
         "subject": [point.subject for point in points],
-        "marker": [side for _point in points],
+        "marker": [marker for _point in points],
         "value": [point.value for point in points],
         "stderr": [point.stderr for point in points],
         "low": [
