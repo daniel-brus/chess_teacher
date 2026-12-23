@@ -32,7 +32,10 @@ _PACKAGE = "chess-teacher"
 
 HEALTH_TIMEOUT_S = 3.0
 PLAY_TIMEOUT_S = 30.0
+# Keras can stall a job poll past the 3 s health timeout.
+POLL_TIMEOUT_S = 30.0
 POLL_INTERVAL_S = 15.0
+POLL_TIMEOUT_RETRIES = 3
 EVALUATE_DEADLINE_S = 30 * 60
 TRAIN_DEADLINE_S = 6 * 60 * 60
 PRESIGN_TTL_S = 8 * 60 * 60
@@ -119,7 +122,7 @@ class EngineWorkerClient:
         path = f"/jobs/{job_id}"
         if after > 0:
             path = f"{path}?after={after}"
-        body = self._request("GET", path, timeout=HEALTH_TIMEOUT_S)
+        body = self._request("GET", path, timeout=POLL_TIMEOUT_S)
         if not isinstance(body, dict):
             raise EngineWorkerRejectedError("job poll returned an invalid body")
         return body
@@ -128,13 +131,32 @@ class EngineWorkerClient:
         """Poll until the job finishes. A lost job or a deadline is unreachable."""
         deadline = self._monotonic() + deadline_s
         cursor = 0
+        timeout_streak = 0
         while True:
             try:
                 current = self.job(job_id, after=cursor)
+            except EngineWorkerUnreachableError as exc:
+                if not _transient_poll_timeout(exc) or timeout_streak >= POLL_TIMEOUT_RETRIES:
+                    raise
+                timeout_streak += 1
+                logger.warning(
+                    "engine job %s poll timed out (%s); retry %s/%s",
+                    job_id,
+                    exc,
+                    timeout_streak,
+                    POLL_TIMEOUT_RETRIES,
+                )
+                if self._monotonic() >= deadline:
+                    raise EngineWorkerUnreachableError(
+                        f"job {job_id} exceeded {deadline_s:.0f}s"
+                    ) from exc
+                self._sleep(min(POLL_INTERVAL_S, max(0.0, deadline - self._monotonic())))
+                continue
             except EngineWorkerRejectedError as exc:
                 if "unknown job" in str(exc):
                     raise EngineWorkerUnreachableError(f"job {job_id} is gone") from exc
                 raise
+            timeout_streak = 0
             cursor = _emit_engine_logs(current.get("logs"), cursor, current.get("log_next"))
             state = current.get("state")
             if state == "succeeded":
@@ -214,6 +236,14 @@ class EngineWorkerClient:
             return json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise EngineWorkerRejectedError("engine worker returned invalid JSON") from exc
+
+
+def _transient_poll_timeout(exc: EngineWorkerUnreachableError) -> bool:
+    """Retry a poll timeout. Fail immediately when the job is missing or the connect is refused."""
+    text = str(exc).lower()
+    if "unknown job" in text or "is gone" in text:
+        return False
+    return "timed out" in text or "timeout" in text
 
 
 def _emit_engine_logs(lines: object, cursor: int, log_next: object) -> int:
