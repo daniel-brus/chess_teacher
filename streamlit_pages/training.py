@@ -74,10 +74,10 @@ db_client = get_db_client()
 
 st.title("Training")
 st.caption(
-    "Validation scores for the platform baseline and your personal models. "
-    "Accuracy is the share of eval moves the model ranked correctly. "
-    "The pawn gap is how far the chosen move sits from Stockfish, in pawns. "
-    "0 matches the engine."
+    "Arena ratings and validation scores for the platform baseline and your "
+    "personal models. Accuracy is the share of eval moves the model ranked "
+    "correctly. The pawn gap is how far the chosen move sits from Stockfish, "
+    "in pawns. 0 matches the engine."
 )
 
 progress = load_training_progress(db_client, user.user_id)
@@ -89,5 +89,8 @@ if not progress.baselines and not progress.personals:
     st.info("No training models yet.")
     st.stop()
 
-selection = _selection_from_widgets()
-render_training_body(progress, selection)
+render_training_body(
+    progress,
+    user_id=user.user_id,
+    selection_widgets=_selection_from_widgets,
+)

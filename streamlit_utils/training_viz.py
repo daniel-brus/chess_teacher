@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 
 import streamlit as st
 
+from chess_teacher.pipelines.neural_network.models import (
+    BaselineModel,
+    BaselineModelStatus,
+    PersonalModel,
+    StrengthRating,
+)
 from chess_teacher.pipelines.neural_network.training_progress import (
     ScoreAxis,
     SeriesSelection,
     TrainingProgress,
+    arena_table_records,
+    baseline_bot_id,
     chart_points,
+    format_arena_rating,
     lineage_layout,
+    personal_bot_id,
+    rating_by_bot_id,
     score_table_records,
 )
 from streamlit_utils.training_chart import build_score_chart
@@ -20,13 +32,49 @@ from streamlit_utils.training_lineage import render_lineage
 
 def render_training_body(
     progress: TrainingProgress,
-    selection: SeriesSelection,
+    *,
+    user_id: str,
+    selection_widgets: Callable[[], SeriesSelection],
 ) -> None:
-    """Score chart, lineage diagram, then score table."""
-    points = chart_points(progress, selection)
+    """Arena ratings, score chart, lineage diagram, then score table."""
     layout = lineage_layout(progress)
+    ratings = rating_by_bot_id(progress)
+
+    st.subheader("Arena")
+    st.caption(
+        "Each model plays Stockfish, starting at 1500. A clean sweep moves the "
+        "opponent by 400. The rating is fitted from those games. The ± is the "
+        "standard error."
+    )
+    baseline = _production(progress.baselines)
+    personal = _production(progress.personals)
+    left, right = st.columns(2)
+    left.metric(
+        "Baseline",
+        _metric_value(
+            None if baseline is None else ratings.get(baseline_bot_id(baseline.version))
+        ),
+        help=None if baseline is None else f"Production {baseline.version}",
+    )
+    right.metric(
+        "Yours",
+        _metric_value(
+            None
+            if personal is None
+            else ratings.get(personal_bot_id(user_id, personal.version))
+        ),
+        help=None if personal is None else f"Production {personal.version}",
+    )
+    arena_rows = arena_table_records(progress, user_id)
+    if arena_rows:
+        _arena_table(arena_rows[:8])
+        if len(arena_rows) > 8:
+            with st.expander(f"All arena ratings ({len(arena_rows)} models)"):
+                _arena_table(arena_rows)
 
     st.subheader("Scores")
+    selection = selection_widgets()
+    points = chart_points(progress, selection)
     chart = build_score_chart(points)
     if chart is None:
         st.info("No scores for the selected lines.")
@@ -47,7 +95,7 @@ def render_training_body(
     )
     if not progress.personals:
         st.caption("You do not have a personal model yet.")
-    render_lineage(layout)
+    render_lineage(layout, ratings=ratings, user_id=user_id)
 
     records = score_table_records(progress)
     with st.expander(f"Score table ({len(records)} rows)", expanded=False):
@@ -78,6 +126,30 @@ def render_training_body(
                 if column not in count_columns:
                     column_config[column] = number(column, format="%.3f")
             st.dataframe(records, hide_index=True, width="stretch", column_config=column_config)
+
+
+def _arena_table(rows: list[dict[str, object]]) -> None:
+    st.dataframe(
+        rows,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Trained": st.column_config.DatetimeColumn("Trained"),
+        },
+    )
+
+
+def _production(
+    models: tuple[BaselineModel, ...] | tuple[PersonalModel, ...],
+) -> BaselineModel | PersonalModel | None:
+    for model in models:
+        if model.status is BaselineModelStatus.PRODUCTION:
+            return model
+    return None
+
+
+def _metric_value(rating: StrengthRating | None) -> str:
+    return format_arena_rating(rating) or "Not scored yet"
 
 
 def format_cutoff_caption(started_at: datetime | None) -> str | None:

@@ -14,6 +14,7 @@ from chess_teacher.pipelines.neural_network.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
+    StrengthRating,
     TrainingState,
 )
 from chess_teacher.pipelines.neural_network.training_scores import TrainingScore
@@ -143,6 +144,7 @@ class TrainingProgress:
     personals: tuple[PersonalModel, ...]
     scores: tuple[TrainingScore, ...]
     model_tree_started_at: datetime | None = None
+    ratings: tuple[StrengthRating, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -209,12 +211,108 @@ def load_training_progress(db_client: DatabaseClient, user_id: str) -> TrainingP
         for score in scores
         if score.model_id in known and (score.user_id is None or score.user_id == user_id)
     )
+    ratings = _ratings_for_models(
+        StrengthRating.fetch_all_from_db(db_client, order_by='"computed_at" DESC'),
+        user_id=user_id,
+        baseline_versions={model.version for model in baselines},
+        personal_versions={model.version for model in personals},
+    )
     return TrainingProgress(
         baselines=baselines,
         personals=personals,
         scores=kept,
         model_tree_started_at=cutoff,
+        ratings=ratings,
     )
+
+
+def baseline_bot_id(version: str) -> str:
+    return f"baseline:{version}"
+
+
+def personal_bot_id(user_id: str, version: str) -> str:
+    return f"personal:{user_id}:{version}"
+
+
+def rating_by_bot_id(progress: TrainingProgress) -> dict[str, StrengthRating]:
+    return {rating.bot_id: rating for rating in progress.ratings}
+
+
+def format_arena_rating(rating: StrengthRating | None) -> str:
+    if rating is None:
+        return ""
+    return f"{rating.elo:.0f} ± {rating.stderr:.0f}"
+
+
+def arena_table_records(progress: TrainingProgress, user_id: str) -> list[dict[str, object]]:
+    """One row per visible model, newest training first. Unrated models stay listed."""
+    ratings = rating_by_bot_id(progress)
+    rows: list[tuple[datetime, str, dict[str, object]]] = []
+    for model in progress.baselines:
+        rating = ratings.get(baseline_bot_id(model.version))
+        rows.append((
+            model.trained_at,
+            model.version,
+            _arena_row("Baseline", model.version, model.status, model.trained_at, rating),
+        ))
+    for model in progress.personals:
+        rating = ratings.get(personal_bot_id(user_id, model.version))
+        rows.append((
+            model.trained_at,
+            model.version,
+            _arena_row("Mine", model.version, model.status, model.trained_at, rating),
+        ))
+    rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [record for _trained, _version, record in rows]
+
+
+def _arena_row(
+    kind: str,
+    version: str,
+    status: BaselineModelStatus,
+    trained_at: datetime,
+    rating: StrengthRating | None,
+) -> dict[str, object]:
+    return {
+        "Model": f"{kind} {version}",
+        "Status": _STATUS_LABEL.get(status, "Candidate"),
+        "Trained": trained_at,
+        "Elo": "" if rating is None else str(round(rating.elo)),
+        "±": "" if rating is None else str(round(rating.stderr)),
+        "Games": "" if rating is None else str(rating.games_used),
+        "Against": "" if rating is None else _anchor_label(rating.anchor_set_id),
+        "Scored": ""
+        if rating is None
+        else rating.computed_at.strftime("%Y-%m-%d %H:%M"),
+    }
+
+
+def _anchor_label(anchor_set_id: str) -> str:
+    parts = []
+    for anchor in anchor_set_id.split("+"):
+        prefix = "stockfish:elo:"
+        parts.append(anchor.removeprefix(prefix) if anchor.startswith(prefix) else anchor)
+    return " then ".join(parts)
+
+
+def _ratings_for_models(
+    ratings: list[StrengthRating],
+    *,
+    user_id: str,
+    baseline_versions: set[str],
+    personal_versions: set[str],
+) -> tuple[StrengthRating, ...]:
+    """Keep the newest rating for each visible baseline or personal model."""
+    wanted = {baseline_bot_id(version) for version in baseline_versions}
+    wanted.update(personal_bot_id(user_id, version) for version in personal_versions)
+    newest: dict[str, StrengthRating] = {}
+    for rating in ratings:
+        if rating.bot_id not in wanted:
+            continue
+        current = newest.get(rating.bot_id)
+        if current is None or rating.computed_at > current.computed_at:
+            newest[rating.bot_id] = rating
+    return tuple(newest.values())
 
 
 def series_label(
