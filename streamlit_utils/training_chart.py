@@ -159,7 +159,7 @@ def _axis_layers(
             domain=["Baseline", "Mine"],
             range=[_SUBJECT_DASH["Baseline"], _SUBJECT_DASH["Mine"]],
         ),
-        legend=alt.Legend(orient="bottom"),
+        legend=None,
     )
     shape = alt.Shape(
         "marker:N",

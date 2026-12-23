@@ -96,6 +96,7 @@ def render_training_body(
             "Elo bars show the standard error."
         )
         st.altair_chart(chart, width="stretch")
+        _model_line_legend()
         if split_accuracy:
             st.caption(
                 "Accuracy is on its own chart. Elo and the pawn gap already use both axes."
@@ -103,6 +104,7 @@ def render_training_body(
             accuracy_chart = build_accuracy_chart(points)
             if accuracy_chart is not None:
                 st.altair_chart(accuracy_chart, width="stretch")
+                _model_line_legend()
 
     st.subheader("Lineage")
     st.caption(
@@ -143,6 +145,19 @@ def render_training_body(
                 if column not in count_columns:
                     column_config[column] = number(column, format="%.3f")
             st.dataframe(records, hide_index=True, width="stretch", column_config=column_config)
+
+
+def _model_line_legend() -> None:
+    st.html(
+        "<div style='display:flex;gap:18px;align-items:center;justify-content:center;"
+        "margin:-8px 0 8px 0;font-size:0.85rem;color:#475569;'>"
+        "<span>Model</span>"
+        "<span style='display:inline-flex;align-items:center;gap:6px;'>"
+        "<span style='width:28px;border-top:2px dashed #334155;'></span>Baseline</span>"
+        "<span style='display:inline-flex;align-items:center;gap:6px;'>"
+        "<span style='width:28px;border-top:2px solid #334155;'></span>Mine</span>"
+        "</div>"
+    )
 
 
 def _arena_table(rows: list[dict[str, object]]) -> None:
