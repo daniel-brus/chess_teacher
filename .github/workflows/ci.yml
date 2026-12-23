@@ -60,25 +60,95 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/python-setup
       - name: Run linter
-        run: ruff check src scripts tests streamlit_pages streamlit_utils streamlit_app.py
+        run: |
+          if [ "${{ github.base_ref }}" != "develop" ]; then
+            ruff check src scripts tests streamlit_pages streamlit_utils streamlit_app.py
+            exit 0
+          fi
+          python scripts/ci/select_affected.py --base "origin/${{ github.base_ref }}" --json > affected.json
+          cat affected.json
+          mode=$(python -c 'import json; print(json.load(open("affected.json"))["mode"])')
+          if [ "$mode" = "skip" ]; then
+            echo "No lint targets for this diff."
+            exit 0
+          fi
+          if [ "$mode" = "full" ]; then
+            ruff check src scripts tests streamlit_pages streamlit_utils streamlit_app.py
+            exit 0
+          fi
+          mapfile -t paths < <(python -c 'import json; print("\n".join(json.load(open("affected.json"))["lint_paths"]))')
+          if [ "${#paths[@]}" -eq 0 ] || [ -z "${paths[0]}" ]; then
+            echo "No changed Python files to lint."
+            exit 0
+          fi
+          ruff check "${paths[@]}"
 
   type-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/python-setup
       - name: Run type check
-        run: mypy src scripts
+        run: |
+          if [ "${{ github.base_ref }}" != "develop" ]; then
+            mypy src scripts
+            exit 0
+          fi
+          python scripts/ci/select_affected.py --base "origin/${{ github.base_ref }}" --json > affected.json
+          cat affected.json
+          mode=$(python -c 'import json; print(json.load(open("affected.json"))["mode"])')
+          if [ "$mode" = "skip" ]; then
+            echo "No type-check targets for this diff."
+            exit 0
+          fi
+          if [ "$mode" = "full" ]; then
+            mypy src scripts
+            exit 0
+          fi
+          mapfile -t paths < <(python -c 'import json; print("\n".join(json.load(open("affected.json"))["mypy_paths"]))')
+          if [ "${#paths[@]}" -eq 0 ] || [ -z "${paths[0]}" ]; then
+            echo "No affected src/scripts files to type-check."
+            exit 0
+          fi
+          mypy "${paths[@]}"
 
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/python-setup
       - name: Run tests with coverage
-        run: pytest -v --tb=short --cov=src --cov-report=term
+        run: |
+          if [ "${{ github.base_ref }}" != "develop" ]; then
+            pytest -v --tb=short --cov=src --cov-report=term
+            exit 0
+          fi
+          python scripts/ci/select_affected.py --base "origin/${{ github.base_ref }}" --json > affected.json
+          cat affected.json
+          mode=$(python -c 'import json; print(json.load(open("affected.json"))["mode"])')
+          if [ "$mode" = "skip" ]; then
+            echo "No test targets for this diff."
+            exit 0
+          fi
+          if [ "$mode" = "full" ]; then
+            pytest -v --tb=short --cov=src --cov-report=term
+            exit 0
+          fi
+          mapfile -t paths < <(python -c 'import json; print("\n".join(json.load(open("affected.json"))["pytest_paths"]))')
+          if [ "${#paths[@]}" -eq 0 ] || [ -z "${paths[0]}" ]; then
+            echo "Subset selection produced no tests; running the full suite."
+            pytest -v --tb=short --cov=src --cov-report=term
+            exit 0
+          fi
+          pytest -v --tb=short --cov=src --cov-report=term "${paths[@]}"
 
   security-scan:
     runs-on: ubuntu-latest
