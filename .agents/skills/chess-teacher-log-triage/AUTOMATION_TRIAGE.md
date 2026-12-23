@@ -33,7 +33,7 @@ Procedure:
 1. provenance — record triage git SHA/branch. Run chess-teacher-vps `image-tag` (see VPS.md) when DEPLOY_* present; set observed_ref / observed_image_tag from that, else main@unknown.
 2. lock --source s3, gha, and vps (if VPS reachable). If not acquired, skip that source.
 3. state-load each source; global-load. On schema errors: Slack alert, no acts.
-4. Scan S3 ERROR logs since watermark with chess-teacher-logs log_query.py (TRIAGE_MAX_LOG_LINES). Scan recent failed GHA runs with gh. Scan VPS per VPS.md (ping → pods → logs; source_ok=false on SSH fail — do not advance VPS watermark).
+4. Scan logs since the watermark. Read WARNING/ERROR/CRITICAL rows already in Postgres `logs.warning_error_logs` with chess-teacher-vps `db-read` (domain `maintenance`, table `warning_error_logs`, `--where` on `ts`). Download S3 objects only under `logs/python/buffer/closed/`, which maintenance has not loaded yet. Do not download `logs/python/buffer/processed/`. Scan recent failed GHA runs with gh. Scan VPS per VPS.md (ping → pods → logs; source_ok=false on SSH fail — do not advance VPS watermark).
 5. Build candidates + signature. grace-check + global known_issues.
 6. Run open-issue relevance pass: `list-open-issues` then `relevance-check` against this run's signature set.
    - For each quiet hit, add issue comment via `ensure-issue --action comment`:

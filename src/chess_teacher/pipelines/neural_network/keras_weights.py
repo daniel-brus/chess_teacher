@@ -144,3 +144,36 @@ def require_keras_weights_path(
     if path is None or not path.is_file():
         raise FileNotFoundError(f"Could not resolve Keras weights from uri={model_uri!r}")
     return path
+
+
+def presign_keras_weights_url(
+    model_uri: str,
+    *,
+    expires_in: int,
+    storage: ObjectStorage | None = None,
+) -> str | None:
+    """Return a download URL for weights already in this bucket.
+
+    The laptop can fetch that URL directly. Returns ``None`` when the URI is not
+    an object in the configured bucket, so the caller can fall back to a local copy.
+    """
+    if not model_uri:
+        return None
+    if model_uri.startswith(("http://", "https://")):
+        return model_uri
+    parsed = parse_s3_uri(model_uri)
+    if parsed is None:
+        return None
+    bucket, full_key = parsed
+    cfg = build_s3_storage_settings()
+    if bucket != cfg.bucket:
+        return None
+    store = storage if storage is not None else get_raw_storage()
+    relative = s3_key_to_storage_relative(full_key, key_prefix=cfg.key_prefix)
+    if not full_key.endswith(".keras"):
+        prefix = relative.rstrip("/") + "/" if relative else ""
+        keys = store.list_keys(prefix, recursive=True, glob_pattern=r".*\.keras$")
+        if not keys:
+            return None
+        relative = sorted(keys)[0]
+    return store.presigned_get_url(relative, expires_in=expires_in)

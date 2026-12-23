@@ -19,7 +19,6 @@ _UPLOAD_PREFIX = "upload:"
 _ASSET_PREFIX = "asset:"
 _UPLOAD_STORAGE_PREFIX = "assets/profile_pictures"
 _UPLOAD_URI_SESSION_KEY = "_chess_teacher_upload_data_uri_cache"
-_PRESIGNED_URL_EXPIRES_IN = 3600
 _APP_LOGO_ASSET_FILES: dict[AppLogoVariant, str] = {
     "black": "app-logo-black.svg",
     "white": "app-logo-white.svg",
@@ -157,9 +156,8 @@ class ProfilePictureService:
             return self._asset_data_uri(picture)
         if not self.is_upload(picture):
             return None
-        blob_url = self._resolve_upload_url(picture)
-        if blob_url:
-            return blob_url
+        # Embed the bytes once per session. A signed bucket URL makes the browser
+        # download the image again on every page draw.
         return self._upload_data_uri(picture)
 
     def save(self, *, user_id: str, data: bytes, original_filename: str) -> str:
@@ -262,13 +260,6 @@ class ProfilePictureService:
         data_uri = bytes_to_data_uri(data, mime_type_for_key(key))
         self._store_session_upload_data_uri(picture, data_uri)
         return data_uri
-
-    def _resolve_upload_url(self, picture: str | None) -> str | None:
-        """Presigned HTTPS URL for an upload when the storage backend supports it."""
-        if not self.is_upload(picture):
-            return None
-        key = self._object_key(self._upload_object_key(picture))
-        return self._storage.presigned_get_url(key, expires_in=_PRESIGNED_URL_EXPIRES_IN)
 
 
 profile_pictures = ProfilePictureService()

@@ -612,7 +612,7 @@ class StorageToTableStep(LoadToDatabaseStep):
         relative = self._relative_key(source_key)
         destination = ObjectStorage.resolve_key(self.quarantine_path, relative)
         storage = self._get_storage()
-        if storage.read_bytes(destination) is not None:
+        if storage.exists(destination):
             destination = ObjectStorage.resolve_key(
                 self.quarantine_path,
                 ObjectStorage.unique_key_variant(relative, uuid4().hex),

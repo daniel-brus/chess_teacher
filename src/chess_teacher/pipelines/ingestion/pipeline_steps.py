@@ -208,7 +208,7 @@ class LoadIngestedFilesToDB(StorageToTableStep):
         relative = self._relative_under_folder(key, source_folder)
         destination = ObjectStorage.resolve_key(self._account_prefix(dest_folder), relative)
         storage = self._get_storage()
-        if destination != key and storage.read_bytes(destination) is not None:
+        if destination != key and storage.exists(destination):
             destination = ObjectStorage.resolve_key(
                 self._account_prefix(dest_folder),
                 ObjectStorage.unique_key_variant(relative, uuid4().hex),

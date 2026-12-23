@@ -3,7 +3,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
 
-from chess_teacher.utils.exception_utils import FileError
 from chess_teacher.utils.files.file_utils import TextStreamSource
 from chess_teacher.utils.object_storage.keys import (
     key_basename,
@@ -38,6 +37,14 @@ class ObjectStorage(ABC):
     def read_bytes(self, key: str) -> bytes | None:
         """Read an object's raw bytes, or ``None`` if the object does not exist."""
         pass
+
+    def exists(self, key: str) -> bool:
+        """Return whether ``key`` exists without requiring callers to download it.
+
+        Backends that can check metadata should override this. The default reads
+        the object, which is correct but downloads the body.
+        """
+        return self.read_bytes(key) is not None
 
     @abstractmethod
     def write_bytes(self, key: str, data: bytes, *, overwrite: bool = False) -> None:
@@ -74,14 +81,8 @@ class ObjectStorage(ABC):
         pass
 
     def move_verified(self, source_key: str, dest_key: str, *, overwrite: bool = False) -> None:
-        """Move an object and ensure the source key no longer exists afterward."""
+        """Move an object. A failed copy or delete raises, so no follow-up read is needed."""
         self.move(source_key, dest_key, overwrite=overwrite)
-        if self.read_bytes(dest_key) is None:
-            raise FileError(f"Destination missing after move: {dest_key!r}")
-        if self.read_bytes(source_key) is not None:
-            self.delete(source_key, missing_ok=False)
-        if self.read_bytes(source_key) is not None:
-            raise FileError(f"Source object still present after move: {source_key!r}")
 
     @abstractmethod
     def delete(self, key: str, *, missing_ok: bool = True) -> None:
