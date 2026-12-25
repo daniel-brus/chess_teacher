@@ -10,6 +10,7 @@ from streamlit_utils.page_config import configure_page
 from streamlit_utils.page_logging import log_user_action
 from streamlit_utils.profile_ui import render_sidebar_profile
 from streamlit_utils.session_state import force_logout, st_user_is_logged_in
+from streamlit_utils.user_errors import render_user_error
 
 configure_page()
 
@@ -54,11 +55,14 @@ def _render_authenticated_sidebar(user: User) -> None:
                 force_logout()
 
 
-if is_legal:
-    if st_user_is_logged_in():
-        _render_authenticated_sidebar(require_authenticated_user())
-    pg.run()
-else:
-    user = require_authenticated_user()
-    _render_authenticated_sidebar(user)
-    pg.run()
+try:
+    if is_legal:
+        if st_user_is_logged_in():
+            _render_authenticated_sidebar(require_authenticated_user())
+        pg.run()
+    else:
+        user = require_authenticated_user()
+        _render_authenticated_sidebar(user)
+        pg.run()
+except Exception as exc:
+    render_user_error(exc, retry_key="app_error_retry")

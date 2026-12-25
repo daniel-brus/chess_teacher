@@ -45,3 +45,31 @@ def test_bot_thinking_message_stockfish() -> None:
     assert bot_thinking_message(stockfish_preset_key(3), label="Stockfish") == (
         "Stockfish is thinking…"
     )
+
+
+def test_opponent_load_retries_once_after_play_worker_exit(monkeypatch) -> None:
+    from chess_teacher.utils.engine_worker.errors import EngineWorkerRejectedError
+    from streamlit_utils import play_loading
+
+    calls = {"count": 0}
+
+    def fake_create_bot(*_args, **_kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise EngineWorkerRejectedError('{"error": "RuntimeError: play worker exited"}')
+        return object()
+
+    monkeypatch.setattr(play_loading, "create_bot", fake_create_bot)
+    monkeypatch.setattr(play_loading.time, "sleep", lambda _seconds: None)
+    retries: list[str] = []
+    bot = play_loading._create_bot_with_retry(
+        "personal:user:v1",
+        baseline_temperature=0.0,
+        db_client=None,  # type: ignore[arg-type]
+        user_id="user",
+        on_progress=None,
+        on_retry=lambda: retries.append("retry"),
+    )
+    assert bot is not None
+    assert calls["count"] == 2
+    assert retries == ["retry"]
