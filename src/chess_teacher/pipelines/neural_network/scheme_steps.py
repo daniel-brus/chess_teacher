@@ -419,7 +419,7 @@ class ScoreEvaluationStep(PipelineStep):
             run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
             if not isinstance(run_id, str) or not run_id:
                 raise PartialTrainingError("ScoreEvaluation requires a pipeline run id")
-            candidate_eval, parent_eval, batch_url = remote_score(
+            candidate_eval, parent_eval = remote_score(
                 EngineWorkerClient(),
                 get_raw_storage(),
                 run_id=run_id,
@@ -428,7 +428,6 @@ class ScoreEvaluationStep(PipelineStep):
                 parent_weights=None,
                 parent_uri=parent_uri,
             )
-            context.extras["eval_batch_url"] = batch_url
             context.extras["candidate_eval"] = candidate_eval
             context.extras["parent_eval"] = parent_eval
         else:
@@ -688,7 +687,6 @@ class ScoreParentBaselineStep(PipelineStep):
             run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
             if not isinstance(run_id, str) or not run_id:
                 raise PartialTrainingError("ScoreParentBaseline requires a pipeline run id")
-            batch_url = context.extras.get("eval_batch_url")
             context.extras["parent_baseline_eval"] = remote_score_weights(
                 EngineWorkerClient(),
                 get_raw_storage(),
@@ -696,7 +694,6 @@ class ScoreParentBaselineStep(PipelineStep):
                 datums=datums,
                 weights_path=None,
                 weights_uri=current.weights_uri,
-                batch_url=batch_url if isinstance(batch_url, str) else None,
             )
             return
         from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker

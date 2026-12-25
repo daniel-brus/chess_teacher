@@ -106,7 +106,7 @@ class EngineWorkerClient:
         *,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        if op in _TRAIN_OPS and not payload.get("batch_contract"):
+        if op in _TRAIN_OPS and not payload.get("batch_contract") and not payload.get("direct_inputs"):
             self.assert_same_build()
         body = self._request(
             "POST",
@@ -172,6 +172,24 @@ class EngineWorkerClient:
         submitted = self.submit(op, payload, idempotency_key=idempotency_key)
         return self.wait(str(submitted["job_id"]), deadline_s=deadline)
 
+    def put_input(self, job_id: str, name: str, data: bytes) -> None:
+        self._request_bytes(
+            "POST",
+            f"/jobs/{job_id}/inputs/{name}",
+            data=data,
+            timeout=300.0,
+            content_type="application/octet-stream",
+        )
+
+    def start(self, job_id: str) -> None:
+        self._request("POST", f"/jobs/{job_id}/start", payload={}, timeout=HEALTH_TIMEOUT_S)
+
+    def model_bytes(self, job_id: str) -> bytes:
+        raw = self._request_bytes("GET", f"/jobs/{job_id}/model", timeout=300.0)
+        if not raw:
+            raise EngineWorkerRejectedError("fitted model was empty")
+        return raw
+
     def load_model(self, payload: dict[str, Any]) -> dict[str, Any]:
         body = self._play("load_model", payload)
         if not isinstance(body, dict):
@@ -236,6 +254,42 @@ class EngineWorkerClient:
             return json.loads(raw.decode("utf-8"))
         except json.JSONDecodeError as exc:
             raise EngineWorkerRejectedError("engine worker returned invalid JSON") from exc
+
+    def _request_bytes(
+        self,
+        method: str,
+        path: str,
+        *,
+        data: bytes | None = None,
+        timeout: float,
+        content_type: str | None = None,
+    ) -> bytes:
+        if not self._base:
+            raise EngineWorkerUnreachableError("ENGINE_WORKER_URL is empty")
+        headers = {
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/octet-stream",
+        }
+        if content_type is not None:
+            headers["Content-Type"] = content_type
+        request = urllib.request.Request(
+            require_http_url(f"{self._base}{path}"),
+            data=data,
+            method=method,
+            headers=headers,
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:  # nosec B310
+                return response.read()
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            if exc.code == 401:
+                raise EngineWorkerRejectedError("engine worker rejected the token") from exc
+            if exc.code in {404, 408, 502, 503, 504}:
+                raise EngineWorkerUnreachableError(detail or f"HTTP {exc.code}") from exc
+            raise EngineWorkerRejectedError(detail or f"HTTP {exc.code}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise EngineWorkerUnreachableError(str(exc)) from exc
 
 
 def _transient_poll_timeout(exc: EngineWorkerUnreachableError) -> bool:

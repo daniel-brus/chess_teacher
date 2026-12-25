@@ -1,14 +1,12 @@
 """JSON training batch. The laptop rebuilds tensors from these fields.
 
-Version 1 stores the inputs ``HybridBoardTrainer`` reads. Version 2 is that
-same JSON, gzip-compressed, so the laptop downloads fewer bytes. Geometry and
-the legal-move list are derived again from ``fen_before`` and ``move_uci``, so a
+Version 1 stores the inputs ``HybridBoardTrainer`` reads. Geometry and the
+legal-move list are derived again from ``fen_before`` and ``move_uci``, so a
 later release can ignore unknown row fields without a new batch version.
 """
 
 from __future__ import annotations
 
-import gzip
 import json
 import pickle
 from typing import Any
@@ -35,17 +33,14 @@ _HEADER_KEYS = ("batch", "state", "board_tensor", "candidate")
 def encode_batch(datums: list[TrainingDatum], contract: dict[str, int]) -> bytes:
     """Serialize ``datums`` for the negotiated contract versions."""
     batch_version = contract.get("batch")
-    if batch_version not in {1, 2}:
+    if batch_version != 1:
         raise EngineBuildMismatchError(f"no writer for batch contract {batch_version}")
     header = {key: contract[key] for key in _HEADER_KEYS}
     lines = [json.dumps(header, separators=(",", ":"))]
     lines.extend(
         json.dumps(_row(datum), separators=(",", ":"), ensure_ascii=False) for datum in datums
     )
-    payload = ("\n".join(lines) + "\n").encode("utf-8")
-    if batch_version == 2:
-        return gzip.compress(payload)
-    return payload
+    return ("\n".join(lines) + "\n").encode("utf-8")
 
 
 def load_training_batch(raw: bytes) -> list[TrainingDatum]:
@@ -59,8 +54,6 @@ def load_training_batch(raw: bytes) -> list[TrainingDatum]:
 
 
 def decode_batch(raw: bytes) -> list[TrainingDatum]:
-    if raw.startswith(b"\x1f\x8b"):
-        raw = gzip.decompress(raw)
     text = raw.decode("utf-8")
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:

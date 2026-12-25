@@ -20,6 +20,45 @@ def test_admit_queues_a_second_train_and_busies_a_second_play() -> None:
     assert admit("evaluate_positions", running=1) == "queue"
 
 
+def test_direct_inputs_wait_until_start_and_return_the_model() -> None:
+    seen: dict[str, object] = {}
+
+    def train(op: str, payload: dict) -> dict:
+        seen["op"] = op
+        seen["batch"] = payload["_inputs"]["batch"]
+        return {"metrics": {"n": 1}, "model_bytes": b"keras"}
+
+    app = EngineWorkerApp("secret", {"train": train})
+    raw = json.dumps({
+        "op": "fit",
+        "payload": {"direct_inputs": True, "batch_contract": 1},
+    }).encode()
+    status, body = app.handle("POST", "/jobs", {"Authorization": "Bearer secret"}, raw)
+    assert status == 202
+    assert body["state"] == "waiting_inputs"
+    job_id = body["job_id"]
+    status, _ = app.handle(
+        "POST",
+        f"/jobs/{job_id}/inputs/batch",
+        {"Authorization": "Bearer secret"},
+        b"batch-bytes",
+    )
+    assert status == 200
+    status, started = app.handle(
+        "POST",
+        f"/jobs/{job_id}/start",
+        {"Authorization": "Bearer secret"},
+        b"",
+    )
+    assert status == 202
+    assert _wait_done(app, job_id)
+    assert seen["batch"] == b"batch-bytes"
+    model_status, model = app.model_bytes(job_id)
+    assert model_status == 200
+    assert model == b"keras"
+    del started
+
+
 def test_health_requires_the_token_and_reports_the_build() -> None:
     app = EngineWorkerApp("secret", {})
     status, _ = app.handle("GET", "/health", {}, b"")
@@ -28,7 +67,8 @@ def test_health_requires_the_token_and_reports_the_build() -> None:
     assert status == 200
     assert body["build_id"]
     assert body["lanes"]["play"] == 0
-    assert body["contracts"]["batch"] == [1, 2]
+    assert body["contracts"]["batch"] == [1]
+    assert body["direct_inputs"] is True
 
 
 def test_second_play_load_is_busy() -> None:
