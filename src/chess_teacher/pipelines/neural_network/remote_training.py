@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import pickle
 import tempfile
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,10 +24,16 @@ from chess_teacher.pipelines.neural_network.engine_contract import choose_contra
 from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
 from chess_teacher.pipelines.neural_network.training_slot import PartialTrainingError
 from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S, EngineWorkerClient
-from chess_teacher.utils.engine_worker.errors import EngineWorkerError
+from chess_teacher.utils.engine_worker.errors import (
+    EngineWorkerError,
+    EngineWorkerUnreachableError,
+)
 from chess_teacher.utils.object_storage.base import ObjectStorage
 
 _PREFIX = "engine-worker"
+_TRANSFER_ATTEMPTS = 3
+_TRANSFER_RETRY_S = 2.0
+_STARTED = frozenset({"queued", "running", "succeeded"})
 
 
 def remote_fit(
@@ -208,14 +216,61 @@ def _run_direct(
         job_id = str(submitted["job_id"])
         if submitted.get("state") == "waiting_inputs":
             for name, data in inputs.items():
-                client.put_input(job_id, name, data)
-            client.start(job_id)
+                _retry_unreachable(_upload(client, job_id, name, data))
+            _start_job(client, job_id)
         deadline = 6 * 60 * 60
         result = client.wait(job_id, deadline_s=deadline)
-        model = client.model_bytes(job_id) if want_model else None
+        model = _retry_unreachable(_read_model(client, job_id)) if want_model else None
     except EngineWorkerError as exc:
         raise PartialTrainingError(str(exc)) from exc
     return result, model
+
+
+def _upload(
+    client: EngineWorkerClient, job_id: str, name: str, data: bytes
+) -> Callable[[], None]:
+    def send() -> None:
+        client.put_input(job_id, name, data)
+
+    return send
+
+
+def _read_model(client: EngineWorkerClient, job_id: str) -> Callable[[], bytes]:
+    def read() -> bytes:
+        return client.model_bytes(job_id)
+
+    return read
+
+
+def _retry_unreachable(action: Callable[[], Any]) -> Any:
+    """Retry a dropped transfer twice. A rejection is not retried."""
+    last: EngineWorkerUnreachableError | None = None
+    for attempt in range(_TRANSFER_ATTEMPTS):
+        try:
+            return action()
+        except EngineWorkerUnreachableError as exc:
+            last = exc
+            if attempt + 1 == _TRANSFER_ATTEMPTS:
+                raise
+            time.sleep(_TRANSFER_RETRY_S)
+    raise last or EngineWorkerUnreachableError("transfer failed")
+
+
+def _start_call(client: EngineWorkerClient, job_id: str) -> Callable[[], None]:
+    def start() -> None:
+        client.start(job_id)
+
+    return start
+
+
+def _start_job(client: EngineWorkerClient, job_id: str) -> None:
+    """Start the job. If the reply is lost, keep going when the laptop already started."""
+    try:
+        _retry_unreachable(_start_call(client, job_id))
+    except EngineWorkerUnreachableError:
+        state = str(client.job(job_id).get("state") or "")
+        if state not in _STARTED:
+            raise
 
 
 def _encode_batch(

@@ -182,7 +182,7 @@ class EngineWorkerClient:
         )
 
     def start(self, job_id: str) -> None:
-        self._request("POST", f"/jobs/{job_id}/start", payload={}, timeout=HEALTH_TIMEOUT_S)
+        self._request("POST", f"/jobs/{job_id}/start", payload={}, timeout=POLL_TIMEOUT_S)
 
     def model_bytes(self, job_id: str) -> bytes:
         raw = self._request_bytes("GET", f"/jobs/{job_id}/model", timeout=600.0)
