@@ -54,6 +54,7 @@ from streamlit_utils.play_loading import (
 )
 from streamlit_utils.play_scoreboard import render_side_scoreboard, scoreboard_css
 from streamlit_utils.play_session import load_play_session_for_user, save_play_session_for_user
+from streamlit_utils.user_errors import render_user_error
 
 configure_page("Play")
 user = require_authenticated_user()
@@ -444,7 +445,11 @@ def _render_setup() -> None:
         _set_state(state)
         st.session_state.pop(_PLAY_SETUP_BASELINE_PRESETS_KEY, None)
         st.session_state.pop(_PLAY_SETUP_PERSONAL_PRESETS_KEY, None)
-        _ensure_bot(state)
+        try:
+            _ensure_bot(state)
+        except Exception as exc:
+            render_user_error(exc, retry_key="play_setup_retry")
+            return
         log_user_action(
             f"Started play game color={color_choice} preset={preset_key}",
             user,
@@ -580,7 +585,11 @@ def _render_active_game(state: PlayGameState) -> None:
     description = preset.description if preset else ""
 
     if game_needs_live_bot(state):
-        bot: ChessBot | None = _ensure_bot(state)
+        try:
+            bot: ChessBot | None = _ensure_bot(state)
+        except Exception as exc:
+            render_user_error(exc, retry_key="play_load_retry")
+            return
     else:
         close_bot(_get_bot())
         _set_bot(None)
@@ -632,7 +641,11 @@ def _render_active_game(state: PlayGameState) -> None:
     if thinking:
         if bot is None:
             raise RuntimeError("Bot move requested without a live opponent")
-        state = _run_bot_turn(state, bot)
+        try:
+            state = _run_bot_turn(state, bot)
+        except Exception as exc:
+            render_user_error(exc, retry_key="play_move_retry")
+            return
         _set_state(state)
         st.rerun()
         return
