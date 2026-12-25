@@ -18,11 +18,12 @@ from chess_teacher.utils.engine_worker.errors import EngineBuildMismatchError
 STATE_CONTRACT = 1
 # Bump when pack_candidate_tensors layout changes, and keep the old number.
 CANDIDATE_CONTRACT = 1
-# Bump when the JSON row schema changes, and keep a reader for the old schema.
-BATCH_CONTRACT = 1
+# Bump when the JSON row schema or batch encoding changes, and keep a reader
+# for the old encoding. Version 2 is the same JSON, gzip-compressed.
+BATCH_CONTRACT = 2
 
 SUPPORTED_CONTRACTS: dict[str, tuple[int, ...]] = {
-    "batch": (BATCH_CONTRACT,),
+    "batch": (1, BATCH_CONTRACT),
     "state": (STATE_CONTRACT,),
     "board_tensor": (BOARD_TENSOR_VERSION,),
     "candidate": (CANDIDATE_CONTRACT,),

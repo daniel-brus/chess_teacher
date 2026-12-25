@@ -31,15 +31,18 @@ def remote_fit(
     run_id: str,
     datums: list[Any],
     parent_weights: Path | None,
+    parent_uri: str | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fit on the laptop. Returns the downloaded model path and metrics."""
     batch_key, contract_fields = _store_batch(client, storage, f"{_PREFIX}/{run_id}/train", datums)
     parent_key = f"{_PREFIX}/{run_id}/parent.keras"
     model_key = f"{_PREFIX}/{run_id}/model.keras"
-    parent_url = None
-    if parent_weights is not None:
-        storage.write_bytes(parent_key, parent_weights.read_bytes(), overwrite=True)
-        parent_url = _require_get(storage, parent_key)
+    parent_url = _weights_download_url(
+        storage,
+        copy_key=parent_key,
+        weights_uri=parent_uri,
+        weights_path=parent_weights,
+    )
     payload = {
         "batch_url": _require_get(storage, batch_key),
         "parent_url": parent_url,
@@ -64,17 +67,21 @@ def remote_score(
     datums: list[Any],
     model_path: Path,
     parent_weights: Path | None,
-) -> tuple[EvalMetrics | None, EvalMetrics | None]:
+    parent_uri: str | None = None,
+) -> tuple[EvalMetrics | None, EvalMetrics | None, str]:
     batch_key, contract_fields = _store_batch(client, storage, f"{_PREFIX}/{run_id}/eval", datums)
     model_key = f"{_PREFIX}/{run_id}/candidate.keras"
     parent_key = f"{_PREFIX}/{run_id}/score-parent.keras"
     storage.write_bytes(model_key, model_path.read_bytes(), overwrite=True)
-    parent_url = None
-    if parent_weights is not None:
-        storage.write_bytes(parent_key, parent_weights.read_bytes(), overwrite=True)
-        parent_url = _require_get(storage, parent_key)
+    parent_url = _weights_download_url(
+        storage,
+        copy_key=parent_key,
+        weights_uri=parent_uri,
+        weights_path=parent_weights,
+    )
+    batch_url = _require_get(storage, batch_key)
     payload = {
-        "batch_url": _require_get(storage, batch_key),
+        "batch_url": batch_url,
         "model_url": _require_get(storage, model_key),
         "parent_url": parent_url,
         **contract_fields,
@@ -85,7 +92,11 @@ def remote_score(
         raise PartialTrainingError(str(exc)) from exc
     if not isinstance(result, dict):
         raise PartialTrainingError("score did not return metrics")
-    return _metrics(result.get("candidate_eval")), _metrics(result.get("parent_eval"))
+    return (
+        _metrics(result.get("candidate_eval")),
+        _metrics(result.get("parent_eval")),
+        batch_url,
+    )
 
 
 def remote_score_weights(
@@ -94,16 +105,34 @@ def remote_score_weights(
     *,
     run_id: str,
     datums: list[Any],
-    weights_path: Path,
+    weights_path: Path | None,
+    weights_uri: str | None = None,
+    batch_url: str | None = None,
 ) -> EvalMetrics | None:
-    batch_key, contract_fields = _store_batch(
-        client, storage, f"{_PREFIX}/{run_id}/baseline-eval", datums
-    )
+    contract_fields: dict[str, int] = {}
+    if batch_url is None:
+        batch_key, contract_fields = _store_batch(
+            client, storage, f"{_PREFIX}/{run_id}/eval", datums
+        )
+        batch_url = _require_get(storage, batch_key)
+    else:
+        chosen = choose_contract(client.health().get("contracts"))
+        if chosen is None:
+            client.assert_same_build()
+        else:
+            contract_fields = {"batch_contract": chosen["batch"]}
     weights_key = f"{_PREFIX}/{run_id}/baseline.keras"
-    storage.write_bytes(weights_key, weights_path.read_bytes(), overwrite=True)
+    weights_url = _weights_download_url(
+        storage,
+        copy_key=weights_key,
+        weights_uri=weights_uri,
+        weights_path=weights_path,
+    )
+    if weights_url is None:
+        raise PartialTrainingError("score_weights requires model weights")
     payload = {
-        "batch_url": _require_get(storage, batch_key),
-        "weights_url": _require_get(storage, weights_key),
+        "batch_url": batch_url,
+        "weights_url": weights_url,
         **contract_fields,
     }
     try:
@@ -141,6 +170,36 @@ def _store_batch(
 
 def _put_pickle(storage: ObjectStorage, key: str, datums: list[Any]) -> None:
     storage.write_bytes(key, pickle.dumps(datums, protocol=4), overwrite=True)
+
+
+def _weights_download_url(
+    storage: ObjectStorage,
+    *,
+    copy_key: str,
+    weights_uri: str | None,
+    weights_path: Path | None,
+) -> str | None:
+    """Presign weights already in the bucket. Copy only when that URI cannot be signed."""
+    if weights_uri:
+        from chess_teacher.pipelines.neural_network.keras_weights import (
+            presign_keras_weights_url,
+        )
+        from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S
+
+        signed = presign_keras_weights_url(
+            weights_uri,
+            expires_in=PRESIGN_TTL_S,
+            storage=storage,
+        )
+        if signed:
+            return signed
+        from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+
+        weights_path = MLflowTracker().download_keras_weights(weights_uri)
+    if weights_path is None:
+        return None
+    storage.write_bytes(copy_key, weights_path.read_bytes(), overwrite=True)
+    return _require_get(storage, copy_key)
 
 
 def _require_get(storage: ObjectStorage, key: str) -> str:

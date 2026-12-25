@@ -37,8 +37,11 @@ def test_missing_contracts_keeps_the_legacy_pickle_path() -> None:
 
 def test_choose_contract_uses_the_newest_shared_version() -> None:
     remote = {key: [1, 99] for key in SUPPORTED_CONTRACTS}
+    remote["batch"] = [1, 2, 99]
     chosen = choose_contract(remote)
-    assert chosen == {key: 1 for key in SUPPORTED_CONTRACTS}
+    assert chosen is not None
+    assert chosen["batch"] == 2
+    assert chosen["state"] == 1
 
 
 def test_choose_contract_refuses_when_nothing_overlaps() -> None:
@@ -59,12 +62,31 @@ def test_json_batch_round_trip_keeps_the_tensors() -> None:
 def test_decoder_ignores_unknown_row_fields() -> None:
     original = _datum()
     contract = {key: versions[-1] for key, versions in SUPPORTED_CONTRACTS.items()}
+    contract["batch"] = 1
     raw = encode_batch([original], contract).decode("utf-8")
     header, row = raw.splitlines()
     row_obj = json.loads(row)
     row_obj["future_field"] = {"ok": True}
     rebuilt = (header + "\n" + json.dumps(row_obj) + "\n").encode()
     assert decode_batch(rebuilt)[0].move_uci == "e2e4"
+
+
+def test_gzip_batch_round_trip_and_plain_json_still_loads() -> None:
+    original = _datum()
+    rows = [original] * 40
+    compressed = encode_batch(
+        rows,
+        {"batch": 2, "state": 1, "board_tensor": BOARD_TENSOR_VERSION, "candidate": 1},
+    )
+    plain = encode_batch(
+        rows,
+        {"batch": 1, "state": 1, "board_tensor": BOARD_TENSOR_VERSION, "candidate": 1},
+    )
+    assert compressed.startswith(b"\x1f\x8b")
+    assert not plain.startswith(b"\x1f\x8b")
+    assert load_training_batch(compressed)[0].move_uci == "e2e4"
+    assert load_training_batch(plain)[0].move_uci == "e2e4"
+    assert len(compressed) < len(plain)
 
 
 def test_decoder_rejects_an_unknown_batch_version() -> None:

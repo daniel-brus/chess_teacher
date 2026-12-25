@@ -297,12 +297,17 @@ class TrainModelStep(PipelineStep):
             return
 
         parent: ModelHandle | None = context.extras.get("parent")
+        parent_uri = (
+            parent.weights_uri
+            if parent is not None and parent.compatible and parent.weights_uri
+            else None
+        )
         weights_path: Path | None = None
-        if parent is not None and parent.compatible and parent.weights_uri:
+        if parent_uri and not engine_worker_enabled():
             from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
 
-            logger.info("Downloading parent weights uri=%s", parent.weights_uri)
-            weights_path = MLflowTracker().download_keras_weights(parent.weights_uri)
+            logger.info("Downloading parent weights uri=%s", parent_uri)
+            weights_path = MLflowTracker().download_keras_weights(parent_uri)
 
         if engine_worker_enabled():
             from chess_teacher.pipelines.neural_network.remote_training import remote_fit
@@ -318,7 +323,8 @@ class TrainModelStep(PipelineStep):
                 get_raw_storage(),
                 run_id=run_id,
                 datums=datums,
-                parent_weights=weights_path,
+                parent_weights=None,
+                parent_uri=parent_uri,
             )
             del datums
             gc.collect()
@@ -393,12 +399,17 @@ class ScoreEvaluationStep(PipelineStep):
         if self.process is None and not engine_worker_enabled():
             raise ValueError("ScoreEvaluation requires a step process")
 
-        from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
-
         parent_weights_path: Path | None = None
         parent: ModelHandle | None = context.extras.get("parent")
-        if parent is not None and parent.compatible and parent.weights_uri:
-            parent_weights_path = MLflowTracker().require_keras_weights(parent.weights_uri)
+        parent_uri = (
+            parent.weights_uri
+            if parent is not None and parent.compatible and parent.weights_uri
+            else None
+        )
+        if parent_uri and not engine_worker_enabled():
+            from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+
+            parent_weights_path = MLflowTracker().require_keras_weights(parent_uri)
 
         if engine_worker_enabled():
             from chess_teacher.pipelines.neural_network.remote_training import remote_score
@@ -408,14 +419,16 @@ class ScoreEvaluationStep(PipelineStep):
             run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
             if not isinstance(run_id, str) or not run_id:
                 raise PartialTrainingError("ScoreEvaluation requires a pipeline run id")
-            candidate_eval, parent_eval = remote_score(
+            candidate_eval, parent_eval, batch_url = remote_score(
                 EngineWorkerClient(),
                 get_raw_storage(),
                 run_id=run_id,
                 datums=datums,
                 model_path=model_path,
-                parent_weights=parent_weights_path,
+                parent_weights=None,
+                parent_uri=parent_uri,
             )
+            context.extras["eval_batch_url"] = batch_url
             context.extras["candidate_eval"] = candidate_eval
             context.extras["parent_eval"] = parent_eval
         else:
@@ -666,10 +679,7 @@ class ScoreParentBaselineStep(PipelineStep):
             context.extras["parent_baseline_eval"] = None
             return
 
-        from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
-
         logger.info("Scoring parent baseline key=%s", current.key)
-        weights_path = MLflowTracker().require_keras_weights(current.weights_uri)
         if engine_worker_enabled():
             from chess_teacher.pipelines.neural_network.remote_training import remote_score_weights
             from chess_teacher.utils.engine_worker.client import EngineWorkerClient
@@ -678,14 +688,20 @@ class ScoreParentBaselineStep(PipelineStep):
             run_id = context.extras.get(PIPELINE_RUN_ID_EXTRA)
             if not isinstance(run_id, str) or not run_id:
                 raise PartialTrainingError("ScoreParentBaseline requires a pipeline run id")
+            batch_url = context.extras.get("eval_batch_url")
             context.extras["parent_baseline_eval"] = remote_score_weights(
                 EngineWorkerClient(),
                 get_raw_storage(),
                 run_id=run_id,
                 datums=datums,
-                weights_path=weights_path,
+                weights_path=None,
+                weights_uri=current.weights_uri,
+                batch_url=batch_url if isinstance(batch_url, str) else None,
             )
             return
+        from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+
+        weights_path = MLflowTracker().require_keras_weights(current.weights_uri)
         if self.process is None:
             raise ValueError("ScoreParentBaseline requires a step process")
         context.extras["parent_baseline_eval"] = self.process.call(
