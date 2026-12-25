@@ -27,7 +27,10 @@ from chess_teacher.utils.logging import get_logger
 logger = get_logger()
 
 PLAY_IDLE_S = 30 * 60
+JOB_KEEP_S = 30 * 60
 _MAX_BODY = 2_000_000
+_MAX_INPUT = 256_000_000
+_INPUT_NAMES = frozenset({"batch", "parent", "model", "weights"})
 _LOG_KEEP = 2000
 _LOG_LINE = 500
 
@@ -41,9 +44,12 @@ class Job:
     lane: str
     payload: dict[str, Any]
     state: str = "queued"
+    inputs: dict[str, bytes] = field(default_factory=dict)
+    model_bytes: bytes | None = None
     result: Any = None
     error: str | None = None
     created: float = field(default_factory=time.monotonic)
+    finished: float | None = None
     log_lines: deque[tuple[int, str]] = field(default_factory=deque)
     log_seq: int = 0
 
@@ -80,12 +86,14 @@ class EngineWorkerApp:
         runners: dict[str, Runner],
         *,
         idle_s: float = PLAY_IDLE_S,
+        job_keep_s: float = JOB_KEEP_S,
     ) -> None:
         if not token:
             raise ValueError("engine worker token is empty")
         self._token = token
         self._runners = runners
         self._idle_s = idle_s
+        self._job_keep_s = job_keep_s
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._idempotency: dict[str, str] = {}
@@ -110,15 +118,31 @@ class EngineWorkerApp:
         if not self._authorized(headers):
             return 401, {"error": "unauthorized"}
         self._expire_play()
+        self._expire_jobs()
         if method == "GET" and path == "/health":
             return 200, self._health()
+        if method == "GET" and path.startswith("/jobs/") and path.endswith("/model"):
+            return self._model_status(path.removeprefix("/jobs/").removesuffix("/model"))
         if method == "GET" and path.startswith("/jobs/"):
             return self._poll(path.removeprefix("/jobs/"))
         if method == "POST" and path == "/jobs":
             return self._submit(body)
+        if method == "POST" and path.startswith("/jobs/") and path.endswith("/start"):
+            return self._start(path.removeprefix("/jobs/").removesuffix("/start"))
+        if method == "POST" and "/inputs/" in path and path.startswith("/jobs/"):
+            return self._put_input(path, body)
         if method == "POST" and path == "/play":
             return self._play(body)
         return 404, {"error": "not found"}
+
+    def model_bytes(self, job_id: str) -> tuple[int, bytes | dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"unknown job {job_id}"}
+            if job.state != "succeeded" or not job.model_bytes:
+                return 409, {"error": "model is not ready"}
+            return 200, job.model_bytes
 
     def close(self) -> None:
         self._closed = True
@@ -157,6 +181,7 @@ class EngineWorkerApp:
             "stockfish_path": get_optional_env_variable("STOCKFISH_PATH"),
             "lanes": lanes,
             "contracts": advertised_contracts(),
+            "direct_inputs": True,
         }
 
     def _submit(self, body: bytes) -> tuple[int, dict[str, Any]]:
@@ -181,13 +206,54 @@ class EngineWorkerApp:
                 existing = self._jobs.get(existing_id or "")
                 if existing is not None and existing.state != "failed":
                     return 200, {"job_id": existing.job_id, "state": existing.state}
-            job = Job(job_id=uuid.uuid4().hex, op=op, lane=lane.name, payload=payload)
+            direct = bool(payload.get("direct_inputs"))
+            job = Job(
+                job_id=uuid.uuid4().hex,
+                op=op,
+                lane=lane.name,
+                payload=payload,
+                state="waiting_inputs" if direct else "queued",
+            )
             self._jobs[job.job_id] = job
             if isinstance(key, str) and key:
                 self._idempotency[key] = job.job_id
-            self._queues[lane.name].append(job.job_id)
+            if not direct:
+                self._queues[lane.name].append(job.job_id)
         logger.info("Engine job queued op=%s lane=%s id=%s", op, lane.name, job.job_id)
         return 202, {"job_id": job.job_id, "state": job.state}
+
+    def _put_input(self, path: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        rest = path.removeprefix("/jobs/")
+        job_id, _, name = rest.partition("/inputs/")
+        if name not in _INPUT_NAMES or not body:
+            return 400, {"error": "input name or body is invalid"}
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"unknown job {job_id}"}
+            if job.state != "waiting_inputs":
+                return 409, {"error": "job is not waiting for inputs"}
+            job.inputs[name] = body
+        return 200, {"job_id": job_id, "input": name, "bytes": len(body)}
+
+    def _start(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return 404, {"error": f"unknown job {job_id}"}
+            if job.state != "waiting_inputs":
+                return 200, {"job_id": job.job_id, "state": job.state}
+            if "batch" not in job.inputs:
+                return 409, {"error": "batch input is missing"}
+            job.state = "queued"
+            self._queues[job.lane].append(job.job_id)
+        return 202, {"job_id": job_id, "state": "queued"}
+
+    def _model_status(self, job_id: str) -> tuple[int, dict[str, Any]]:
+        status, payload = self.model_bytes(job_id)
+        if isinstance(payload, dict):
+            return status, payload
+        return 200, {"job_id": job_id, "bytes": len(payload)}
 
     def _poll(self, job_path: str) -> tuple[int, dict[str, Any]]:
         job_id, _, query = job_path.partition("?")
@@ -267,11 +333,16 @@ class EngineWorkerApp:
         with self._lock:
             job = self._jobs[job_id]
             op = job.op
-            payload = job.payload
+            payload = dict(job.payload)
+            inputs = dict(job.inputs)
             lane_name = job.lane
+        if inputs:
+            payload["direct_inputs"] = True
+            payload["_inputs"] = inputs
         runner = self._runners.get(lane_name)
         started = time.monotonic()
         result: Any = None
+        model_bytes: bytes | None = None
         state = "failed"
         error: str | None = "engine job did not finish"
         token = engine_log_sink.set(lambda line: self._append_log(job_id, line))
@@ -280,6 +351,10 @@ class EngineWorkerApp:
                 if runner is None:
                     raise RuntimeError(f"no runner for {lane_name}")
                 result = runner(op, payload)
+                if isinstance(result, dict) and isinstance(result.get("model_bytes"), (bytes, bytearray)):
+                    model_bytes = bytes(result.pop("model_bytes"))
+                else:
+                    model_bytes = None
                 state = "succeeded"
                 error = None
             except Exception as exc:
@@ -296,6 +371,10 @@ class EngineWorkerApp:
                 job.state = state
                 job.result = result
                 job.error = error
+                job.finished = time.monotonic()
+                job.inputs.clear()
+                if state == "succeeded" and model_bytes:
+                    job.model_bytes = model_bytes
                 self._running[lane_name] = max(0, self._running[lane_name] - 1)
 
     def _append_log(self, job_id: str, line: str) -> None:
@@ -303,6 +382,30 @@ class EngineWorkerApp:
             job = self._jobs.get(job_id)
             if job is not None:
                 job.add_log(line)
+
+    def _expire_jobs(self) -> None:
+        """Drop finished jobs, and uploads that never started, so memory does not grow."""
+        now = time.monotonic()
+        with self._lock:
+            stale = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if (
+                    job.state in {"succeeded", "failed"}
+                    and job.finished is not None
+                    and now - job.finished >= self._job_keep_s
+                )
+                or (job.state == "waiting_inputs" and now - job.created >= self._job_keep_s)
+            ]
+            for job_id in stale:
+                self._jobs.pop(job_id, None)
+            if stale:
+                gone = set(stale)
+                self._idempotency = {
+                    key: job_id
+                    for key, job_id in self._idempotency.items()
+                    if job_id not in gone
+                }
 
     def _expire_play(self) -> None:
         with self._lock:
@@ -363,10 +466,25 @@ def serve(token: str, host: str, port: int, runners: dict[str, Runner] | None = 
 
         def _dispatch(self, method: str) -> None:
             length = int(self.headers.get("Content-Length") or "0")
-            if length > _MAX_BODY:
+            limit = _MAX_INPUT if "/inputs/" in self.path else _MAX_BODY
+            if length > limit:
                 self._send(413, {"error": "body too large"})
                 return
             body = self.rfile.read(length) if length else b""
+            if method == "GET" and self.path.endswith("/model"):
+                if not app._authorized(dict(self.headers)):
+                    self._send(401, {"error": "unauthorized"})
+                    return
+                status, payload = app.model_bytes(self.path.removeprefix("/jobs/").removesuffix("/model"))
+                if isinstance(payload, dict):
+                    self._send(status, payload)
+                    return
+                self.send_response(status)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             status, payload = app.handle(method, self.path, dict(self.headers), body)
             self._send(status, payload)
 
