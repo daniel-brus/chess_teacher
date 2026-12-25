@@ -56,7 +56,27 @@ def test_direct_inputs_wait_until_start_and_return_the_model() -> None:
     model_status, model = app.model_bytes(job_id)
     assert model_status == 200
     assert model == b"keras"
+    assert app._jobs[job_id].inputs == {}
     del started
+
+
+def test_finished_jobs_are_removed_after_the_keep_window() -> None:
+    app = EngineWorkerApp(
+        "secret",
+        {"evaluate": lambda _op, _payload: {"ok": True}},
+        job_keep_s=30,
+    )
+    job = _submit(app, "evaluate_positions", {"name": "done"})
+    assert _wait_done(app, job["job_id"])
+    app._job_keep_s = 0
+    status, body = app.handle(
+        "GET",
+        f"/jobs/{job['job_id']}",
+        {"Authorization": "Bearer secret"},
+        b"",
+    )
+    assert status == 404
+    assert "unknown job" in body["error"]
 
 
 def test_health_requires_the_token_and_reports_the_build() -> None:

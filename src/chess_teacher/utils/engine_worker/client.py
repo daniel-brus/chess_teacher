@@ -177,7 +177,7 @@ class EngineWorkerClient:
             "POST",
             f"/jobs/{job_id}/inputs/{name}",
             data=data,
-            timeout=300.0,
+            timeout=600.0,
             content_type="application/octet-stream",
         )
 
@@ -185,7 +185,7 @@ class EngineWorkerClient:
         self._request("POST", f"/jobs/{job_id}/start", payload={}, timeout=HEALTH_TIMEOUT_S)
 
     def model_bytes(self, job_id: str) -> bytes:
-        raw = self._request_bytes("GET", f"/jobs/{job_id}/model", timeout=300.0)
+        raw = self._request_bytes("GET", f"/jobs/{job_id}/model", timeout=600.0)
         if not raw:
             raise EngineWorkerRejectedError("fitted model was empty")
         return raw

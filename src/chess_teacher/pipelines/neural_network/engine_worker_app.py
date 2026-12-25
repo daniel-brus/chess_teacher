@@ -27,8 +27,9 @@ from chess_teacher.utils.logging import get_logger
 logger = get_logger()
 
 PLAY_IDLE_S = 30 * 60
+JOB_KEEP_S = 30 * 60
 _MAX_BODY = 2_000_000
-_MAX_INPUT = 64_000_000
+_MAX_INPUT = 256_000_000
 _INPUT_NAMES = frozenset({"batch", "parent", "model", "weights"})
 _LOG_KEEP = 2000
 _LOG_LINE = 500
@@ -48,6 +49,7 @@ class Job:
     result: Any = None
     error: str | None = None
     created: float = field(default_factory=time.monotonic)
+    finished: float | None = None
     log_lines: deque[tuple[int, str]] = field(default_factory=deque)
     log_seq: int = 0
 
@@ -84,12 +86,14 @@ class EngineWorkerApp:
         runners: dict[str, Runner],
         *,
         idle_s: float = PLAY_IDLE_S,
+        job_keep_s: float = JOB_KEEP_S,
     ) -> None:
         if not token:
             raise ValueError("engine worker token is empty")
         self._token = token
         self._runners = runners
         self._idle_s = idle_s
+        self._job_keep_s = job_keep_s
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._idempotency: dict[str, str] = {}
@@ -114,6 +118,7 @@ class EngineWorkerApp:
         if not self._authorized(headers):
             return 401, {"error": "unauthorized"}
         self._expire_play()
+        self._expire_jobs()
         if method == "GET" and path == "/health":
             return 200, self._health()
         if method == "GET" and path.startswith("/jobs/") and path.endswith("/model"):
@@ -366,6 +371,8 @@ class EngineWorkerApp:
                 job.state = state
                 job.result = result
                 job.error = error
+                job.finished = time.monotonic()
+                job.inputs.clear()
                 if state == "succeeded" and model_bytes:
                     job.model_bytes = model_bytes
                 self._running[lane_name] = max(0, self._running[lane_name] - 1)
@@ -375,6 +382,30 @@ class EngineWorkerApp:
             job = self._jobs.get(job_id)
             if job is not None:
                 job.add_log(line)
+
+    def _expire_jobs(self) -> None:
+        """Drop finished jobs, and uploads that never started, so memory does not grow."""
+        now = time.monotonic()
+        with self._lock:
+            stale = [
+                job_id
+                for job_id, job in self._jobs.items()
+                if (
+                    job.state in {"succeeded", "failed"}
+                    and job.finished is not None
+                    and now - job.finished >= self._job_keep_s
+                )
+                or (job.state == "waiting_inputs" and now - job.created >= self._job_keep_s)
+            ]
+            for job_id in stale:
+                self._jobs.pop(job_id, None)
+            if stale:
+                gone = set(stale)
+                self._idempotency = {
+                    key: job_id
+                    for key, job_id in self._idempotency.items()
+                    if job_id not in gone
+                }
 
     def _expire_play(self) -> None:
         with self._lock:
