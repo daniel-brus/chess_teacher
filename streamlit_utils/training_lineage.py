@@ -1,7 +1,8 @@
-"""Training lineage as a fixed-size vertical weight-parentage diagram (PNG)."""
+"""Training lineage as a fixed-width vertical weight-parentage diagram (PNG)."""
 
 from __future__ import annotations
 
+import base64
 import math
 from dataclasses import dataclass
 from io import BytesIO
@@ -9,23 +10,28 @@ from io import BytesIO
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-from chess_teacher.pipelines.neural_network.training_progress import LineageLayout, LineageNode
+from chess_teacher.pipelines.neural_network.models import StrengthRating
+from chess_teacher.pipelines.neural_network.training_progress import (
+    LineageLayout,
+    LineageNode,
+    format_arena_rating,
+)
 
 # Without a nuclear cutoff local DB can hold 100+ archived baselines.
 _DEFAULT_MAX_EVENTS = 36
 _PERSONAL_PARENT_KIND = "personal"
 _BASELINE_PARENT_KIND = "baseline"
 
-# Fixed display canvas — content is scaled to fit; image size never changes.
+# Fixed display width. Height grows with the tree so nodes stay readable.
 _CANVAS_W = 920
-_CANVAS_H = 560
-_NODE_W = 160
-_NODE_H = 64
+_NODE_W = 240
+_NODE_H = 92
 _GAP_X = 48
-_GAP_Y = 28
+_GAP_Y = 32
 _MARGIN = 24
 _LABEL_W = 70
 _DISPLAY_WIDTH = 920
+_PAD = 36
 
 
 @dataclass(frozen=True)
@@ -84,6 +90,8 @@ def render_lineage(
     layout: LineageLayout,
     *,
     max_events: int = _DEFAULT_MAX_EVENTS,
+    ratings: dict[str, StrengthRating] | None = None,
+    user_id: str | None = None,
 ) -> None:
     placed, _total = _place_chronological(layout, max_events=max_events)
     if not placed:
@@ -93,7 +101,16 @@ def render_lineage(
     if note:
         st.caption(note)
     _render_lineage_legend()
-    st.image(_render_png(placed), width=_DISPLAY_WIDTH)
+    # st.image shrinks a tall diagram to the viewport. Keep the pixel width and
+    # let the page scroll, so node text stays the same size from top to bottom.
+    buffer = BytesIO()
+    _render_png(placed, ratings=ratings or {}, user_id=user_id).save(buffer, format="PNG")
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    st.html(
+        "<img alt='Training lineage' "
+        f"src='data:image/png;base64,{encoded}' "
+        f"style='width:{_DISPLAY_WIDTH}px;max-width:100%;height:auto;display:block;' />"
+    )
 
 
 def _render_lineage_legend() -> None:
@@ -131,32 +148,39 @@ def _render_lineage_legend() -> None:
     )
 
 
-def _render_png(placed: tuple[_Placed, ...]) -> Image.Image:
+def _render_png(
+    placed: tuple[_Placed, ...],
+    *,
+    ratings: dict[str, StrengthRating] | None = None,
+    user_id: str | None = None,
+) -> Image.Image:
     boxes = _layout_boxes(placed)
-    canvas = Image.new("RGBA", (_CANVAS_W, _CANVAS_H), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(canvas)
-    font = _font(14)
-    font_small = _font(11)
-    font_label = _font(13)
+    font = _font(18)
+    font_small = _font(14)
+    font_label = _font(15)
 
     if not boxes:
-        draw.text((24, 48), "No models to show.", fill=(80, 80, 80, 255), font=font)
+        canvas = Image.new("RGBA", (_CANVAS_W, 120), (0, 0, 0, 0))
+        ImageDraw.Draw(canvas).text(
+            (24, 48), "No models to show.", fill=(80, 80, 80, 255), font=font
+        )
         return canvas
 
-    # Logical bounds → scale into fixed canvas with padding.
+    # Keep node size. Scale down only when the two tracks are wider than the canvas.
     min_x = min(box.x for box in boxes.values())
     min_y = min(box.y for box in boxes.values())
     max_x = max(box.x + _NODE_W for box in boxes.values())
     max_y = max(box.y + _NODE_H for box in boxes.values())
     content_w = max(max_x - min_x, 1)
     content_h = max(max_y - min_y, 1)
-    pad = 36
     label_space = _LABEL_W + 8
-    avail_w = _CANVAS_W - 2 * pad - label_space
-    avail_h = _CANVAS_H - 2 * pad
-    scale = min(1.0, avail_w / content_w, avail_h / content_h)
-    offset_x = pad + label_space + (avail_w - content_w * scale) / 2 - min_x * scale
-    offset_y = pad + (avail_h - content_h * scale) / 2 - min_y * scale
+    avail_w = _CANVAS_W - 2 * _PAD - label_space
+    scale = min(1.0, avail_w / content_w)
+    canvas_h = max(120, math.ceil(content_h * scale + 2 * _PAD + 22))
+    canvas = Image.new("RGBA", (_CANVAS_W, canvas_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+    offset_x = _PAD + label_space + (avail_w - content_w * scale) / 2 - min_x * scale
+    offset_y = _PAD + 18 - min_y * scale
 
     def tx(x: float) -> float:
         return x * scale + offset_x
@@ -202,6 +226,7 @@ def _render_png(placed: tuple[_Placed, ...]) -> Image.Image:
             continue
         _draw_edge(draw, src, dst, style=edge.style, node_w=node_w, node_h=node_h)
 
+    rating_map = ratings or {}
     for box in scaled.values():
         _draw_node(
             draw,
@@ -210,6 +235,7 @@ def _render_png(placed: tuple[_Placed, ...]) -> Image.Image:
             node_h=node_h,
             font=font,
             font_small=font_small,
+            rating_label=_rating_label(box, rating_map, user_id),
         )
 
     buffer = BytesIO()
@@ -287,7 +313,7 @@ def _layout_boxes(placed: tuple[_Placed, ...]) -> dict[str, _Box]:
         return {}
 
     baseline_x = float(_MARGIN + _LABEL_W)
-    personal_x = baseline_x + _NODE_W + _GAP_X
+    personal_x = float(_CANVAS_W - _MARGIN - _NODE_W)
     baseline_by_version = {item.node.version: item for item in baselines}
     personal_versions = {item.node.version for item in personals}
 
@@ -430,6 +456,7 @@ def _draw_node(
     node_h: float,
     font: ImageFont.ImageFont,
     font_small: ImageFont.ImageFont,
+    rating_label: str = "",
 ) -> None:
     fill, outline, width = _node_colors(box.node, yours=box.kind == "personal")
     x0, y0 = box.x, box.y
@@ -443,22 +470,22 @@ def _draw_node(
     )
     title_fill, meta_fill = _text_colors(box.node)
     pad = max(6, int(8 * (node_w / _NODE_W)))
+    line = 22 * (node_h / _NODE_H)
+    draw.text((x0 + pad, y0 + pad), _fit_text(box.node.title, 22), fill=title_fill, font=font)
+    secondary = rating_label or "Not scored yet"
+    draw.text(
+        (x0 + pad, y0 + pad + line),
+        _fit_text(secondary, 28),
+        fill=meta_fill,
+        font=font_small,
+    )
     meta = _short_meta(box.node)
     if meta:
-        draw.text((x0 + pad, y0 + pad), _fit_text(box.node.title, 16), fill=title_fill, font=font)
         draw.text(
-            (x0 + pad, y0 + pad + 22 * (node_h / _NODE_H)),
-            _fit_text(meta, 22),
+            (x0 + pad, y0 + pad + 2 * line),
+            _fit_text(meta, 28),
             fill=meta_fill,
             font=font_small,
-        )
-    else:
-        # Center the version when there is no secondary line.
-        draw.text(
-            (x0 + pad, y0 + node_h / 2 - 8),
-            _fit_text(box.node.title, 16),
-            fill=title_fill,
-            font=font,
         )
 
 
@@ -567,6 +594,20 @@ def _text_colors(
     if node.status_key == "promoted":
         return (255, 255, 255, 255), (220, 252, 231, 255)
     return (30, 41, 59, 255), (71, 85, 105, 255)
+
+
+def _rating_label(
+    box: _Box,
+    ratings: dict[str, StrengthRating],
+    user_id: str | None,
+) -> str:
+    if box.kind == "baseline":
+        bot_id = f"baseline:{box.node.version}"
+    elif user_id:
+        bot_id = f"personal:{user_id}:{box.node.version}"
+    else:
+        return ""
+    return format_arena_rating(ratings.get(bot_id))
 
 
 def _short_meta(node: LineageNode) -> str:
