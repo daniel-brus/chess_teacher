@@ -44,7 +44,7 @@ class Handler(BaseHTTPRequestHandler):
             method=self.command,
         )
         try:
-            with urllib.request.urlopen(request, timeout=60) as response:  # nosec B310
+            with urllib.request.urlopen(request, timeout=600) as response:  # nosec B310
                 payload = response.read()
                 status = response.status
                 header_items = list(response.headers.items())

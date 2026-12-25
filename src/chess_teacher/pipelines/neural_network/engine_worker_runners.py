@@ -37,19 +37,27 @@ def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, 
     with tempfile.TemporaryDirectory(prefix="engine-train-") as tmp:
         root = Path(tmp)
         batch_path = root / "batch"
-        download_url(str(payload["batch_url"]), batch_path)
+        raw_inputs = payload.get("_inputs")
+        inputs: dict[str, Any] = raw_inputs if isinstance(raw_inputs, dict) else {}
+        if isinstance(inputs.get("batch"), (bytes, bytearray)):
+            batch_path.write_bytes(bytes(inputs["batch"]))
+        else:
+            download_url(str(payload["batch_url"]), batch_path)
         datums = load_training_batch(batch_path.read_bytes())
         if op == "fit":
-            weights_path = _optional_download(payload.get("parent_url"), root / "parent.keras")
+            weights_path = _input_or_download(inputs.get("parent"), payload.get("parent_url"), root / "parent.keras")
             fitted = process.call("fit", datums=datums, weights_path=weights_path)
             model_path = Path(str(fitted["model_path"]))
-            upload_put(str(payload["model_put_url"]), model_path.read_bytes())
+            model_bytes = model_path.read_bytes()
+            if payload.get("direct_inputs"):
+                return {"metrics": _jsonable(fitted.get("metrics")), "model_bytes": model_bytes}
+            upload_put(str(payload["model_put_url"]), model_bytes)
             return {"metrics": _jsonable(fitted.get("metrics"))}
         if op == "score":
-            score_model = _optional_download(payload.get("model_url"), root / "model.keras")
-            score_parent = _optional_download(payload.get("parent_url"), root / "parent.keras")
+            score_model = _input_or_download(inputs.get("model"), payload.get("model_url"), root / "model.keras")
+            score_parent = _input_or_download(inputs.get("parent"), payload.get("parent_url"), root / "parent.keras")
             if score_model is None:
-                raise ValueError("score requires model_url")
+                raise ValueError("score requires model weights")
             scored = process.call(
                 "score",
                 model_path=score_model,
@@ -60,7 +68,7 @@ def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, 
                 "candidate_eval": _metrics_json(scored.get("candidate_eval")),
                 "parent_eval": _metrics_json(scored.get("parent_eval")),
             }
-        weights_path = _optional_download(payload.get("weights_url"), root / "weights.keras")
+        weights_path = _input_or_download(inputs.get("weights"), payload.get("weights_url"), root / "weights.keras")
         if weights_path is None:
             raise ValueError("score_weights requires weights_url")
         scored_one = process.call("score_weights", weights_path=weights_path, datums=datums)
@@ -142,6 +150,13 @@ def _optional_download(url: object, dest: Path) -> Path | None:
         return None
     download_url(url, dest)
     return dest
+
+
+def _input_or_download(raw: object, url: object, dest: Path) -> Path | None:
+    if isinstance(raw, (bytes, bytearray)) and raw:
+        dest.write_bytes(bytes(raw))
+        return dest
+    return _optional_download(url, dest)
 
 
 def _run_module(module: str, payload: dict[str, Any], *, timeout: float) -> Any:

@@ -191,6 +191,18 @@ def _get_storage():
     return get_raw_storage()
 
 
+def _segment_on_or_after(key: str, since: datetime) -> bool:
+    """Keep a segment when its path date is on or after the UTC day before ``since``."""
+    parts = key.split("/")
+    if len(parts) < 7:
+        return True
+    try:
+        segment_day = datetime(int(parts[4]), int(parts[5]), int(parts[6]), tzinfo=UTC)
+    except ValueError:
+        return True
+    return segment_day.date() >= (since - timedelta(days=1)).date()
+
+
 def _s3_segment_keys(prefix: str, *, limit: int) -> list[str]:
     storage = _get_storage()
     keys = storage.list_keys(prefix, recursive=True, suffix="log")
@@ -351,7 +363,11 @@ def _search_s3(
         prefix = f"{LOG_STORAGE_PREFIX}/closed/{date_prefix.strip('/')}"
     if hostname:
         prefix = f"{prefix.rstrip('/')}/{hostname}"
-    keys = _s3_segment_keys(prefix, limit=segment_limit)
+    keys = _s3_segment_keys(prefix, limit=0)
+    if since is not None:
+        keys = [key for key in keys if _segment_on_or_after(key, since)]
+    if segment_limit:
+        keys = keys[-segment_limit:]
     storage = _get_storage()
     matches: list[dict[str, Any]] = []
     for key in reversed(keys):

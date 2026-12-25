@@ -178,6 +178,30 @@ def test_shipper_uploads_and_removes_ready_segment(
     assert uploaded == payload.encode("utf-8")
 
 
+def test_shipper_replaces_an_already_uploaded_segment(
+    buffer_dir: Path,
+    raw_storage: tuple[FilesystemObjectStorage, Path],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage, _ = raw_storage
+    from chess_teacher.utils.object_storage import factory
+
+    monkeypatch.setattr(factory, "_raw_storage", storage)
+
+    ready_dir = buffer_dir / "closed" / "2026" / "06" / "07" / "test-host"
+    ready_dir.mkdir(parents=True)
+    ready_path = ready_dir / "app-20260607T120000Z.log.ready"
+    payload = b'{"msg":"hello"}\n'
+    ready_path.write_bytes(payload)
+    key = log_storage_key_for_segment(ready_path, buffer_dir)
+    storage.write_bytes(key, b"stale\n", overwrite=True)
+
+    shipper = LogShipper(buffer_dir, scan_interval_seconds=3600)
+    assert shipper.scan_once() == 1
+    assert not ready_path.exists()
+    assert storage.read_bytes(key) == payload
+
+
 def test_shipper_keeps_segment_when_upload_fails(
     buffer_dir: Path,
     monkeypatch: pytest.MonkeyPatch,

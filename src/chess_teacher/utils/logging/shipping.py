@@ -97,7 +97,8 @@ class LogShipper:
             key = log_storage_key_for_segment(ready_path, self.buffer_dir)
             from chess_teacher.utils.object_storage.factory import get_raw_storage
 
-            get_raw_storage().write_bytes(key, data, overwrite=False)
+            # Segment keys are unique. Overwrite skips the Class B existence HEAD.
+            get_raw_storage().write_bytes(key, data, overwrite=True)
             ready_path.unlink()
             return True
         except Exception:
