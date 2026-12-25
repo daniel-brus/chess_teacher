@@ -28,7 +28,7 @@ def test_health_requires_the_token_and_reports_the_build() -> None:
     assert status == 200
     assert body["build_id"]
     assert body["lanes"]["play"] == 0
-    assert body["contracts"]["batch"] == [1]
+    assert body["contracts"]["batch"] == [1, 2]
 
 
 def test_second_play_load_is_busy() -> None:
