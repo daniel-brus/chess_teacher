@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Protocol, TextIO
+from typing import IO, Protocol, TextIO, cast
 
 import chess.pgn
 
@@ -370,9 +370,9 @@ def _fallback_game_id(white: str, black: str, moves_uci: tuple[str, ...]) -> str
     return f"{white}-vs-{black}-{'-'.join(moves_uci[:8])}"
 
 
-def _iter_pgn_games(stream: TextIO) -> Iterator[chess.pgn.Game]:
+def _iter_pgn_games(stream: IO[str]) -> Iterator[chess.pgn.Game]:
     while True:
-        game = chess.pgn.read_game(stream)
+        game = chess.pgn.read_game(cast(TextIO, stream))
         if game is None:
             break
         yield game
@@ -389,7 +389,7 @@ def _zstd_decompress_command(path: Path) -> list[str]:
 
 
 @contextmanager
-def _open_pgn_text(path: Path) -> Iterator[TextIO]:
+def _open_pgn_text(path: Path) -> Iterator[IO[str]]:
     if str(path).endswith(".zst"):
         command = _zstd_decompress_command(path)
         process = subprocess.Popen(

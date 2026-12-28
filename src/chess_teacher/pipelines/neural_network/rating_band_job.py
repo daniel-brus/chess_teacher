@@ -125,7 +125,7 @@ def run_one_baseline(
         score_candidates=scorer if train else None,
         max_moves=max_moves,
     )
-    state = {
+    state: dict[str, Any] = {
         "speed": speed_e.value,
         "bucket": bucket_e.value,
         "sampled_games": len(games),
