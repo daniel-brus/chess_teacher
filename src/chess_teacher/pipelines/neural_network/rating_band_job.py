@@ -103,9 +103,7 @@ def run_one_baseline(
         dump_path,
         speed=speed_e.value,
         bucket=bucket_e.value,
-        convert_rating=lambda rating, game_speed: round(
-            convert_lichess_rating(rating, game_speed)
-        ),
+        convert_rating=lambda rating, game_speed: round(convert_lichess_rating(rating, game_speed)),
         seed=seed,
     )
     games = sample.records
@@ -144,11 +142,14 @@ def run_one_baseline(
         state["metrics"] = metrics
     if run_suite and model_path.exists():
         chooser = (chooser_factory or _model_chooser)(model_path)
-        suite = evaluate_suite(chooser, bucket=bucket_e)
-        state["suite_passed"] = bool(suite["passed"])
+        suite = evaluate_suite(chooser, bucket_e.value)
+        state["suite_passed"] = bool(suite.passed)
         state["suite"] = {
-            key: suite[key]
-            for key in ("blunder_rate", "best_rate", "passed", "bounds_provisional", "positions")
+            "blunder_rate": suite.blunder_rate,
+            "best_rate": suite.best_move_rate,
+            "passed": suite.passed,
+            "bounds_provisional": suite.bounds_provisional,
+            "positions": suite.n_positions,
         }
     _write_json(checkpoint, state)
     logger.info(
@@ -201,5 +202,7 @@ def run_rating_band_job(
                 score_candidates=score_candidates,
             )
         )
-    _write_json(output_dir / "job_manifest.json", {"results": results, "table_version": TABLE_VERSION})
+    _write_json(
+        output_dir / "job_manifest.json", {"results": results, "table_version": TABLE_VERSION}
+    )
     return results
