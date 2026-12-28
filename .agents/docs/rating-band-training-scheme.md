@@ -31,6 +31,7 @@ The replacement keeps a shared starting point, but freezes it. Each baseline is 
 | Personal start | Warm-start from the selected frozen baseline. |
 | Personal promotion | Keep the current serve gate. The first personal model is judged against the selected baseline. Later models are judged against that user's current personal model. |
 | Play test | Automated position suite with rating-dependent bounds, plus a short human game. Elo alone is not the quality check. |
+| Version numbers | The new scheme starts at `v1`. Each baseline chain and each user's personal chain has its own counter. Archived models from the old scheme keep their old version labels. |
 
 ## Current behavior this replaces
 
@@ -136,27 +137,28 @@ A short human game remains the check for whether the bot feels like that rating.
 
 ## Rollout
 
-Deploy the one-time baseline job first, and leave the current nightly baseline train and daily personal train running. The job writes the 14 new models beside the live models. It does not promote them, and the live trainer must ignore them.
+Ship this as two pull requests. Do not start the second until the first job has finished and every required baseline has passed the position suite.
 
-Run the job to completion. Require the position suite to pass on every new baseline before cutover. If a bucket fails, fix and rerun that bucket. Do not reset live models while any required baseline is missing or failing.
+### Pull request 1: baseline job, live training unchanged
 
-Cut over in one pause of the training slot:
+Deploy the rating table, dump sampling, the resumable one-time job, artifact storage for the 14 models, and the position suite. Leave the current nightly baseline train and daily personal train running as they are. The job writes the new models beside the live models. It does not promote them, play does not serve them, and the live trainer ignores them.
+
+Run the job by hand after that pull request is deployed. If a bucket fails the suite, fix and rerun that bucket. Do not reset live models while any required baseline is missing or failing.
+
+The first model in each new baseline chain is `v1`.
+
+### Pull request 2: soft reset and switch
+
+After the job is complete and the suite has passed, merge the cutover. Pause the training slot, then:
 
 1. Stop starting new baseline and personal fits.
 2. Soft-reset the current training tree with the existing nuclear reset: archive every current baseline and personal model, clear the parent-baseline pointer, reset both training queues, and hide pre-cutoff lineage on the Training page. Archived models stay playable. Games, split assignments, and stored weights are kept.
 3. Turn on the new scheme. Serve the matching frozen baseline for each user. Do not restart the old platform baseline train.
 4. Let personal training start again from those baselines, with the current serve gate.
 
+Each user's first personal model in the new scheme is `v1`, even if that user already has older archived versions. Version numbering ignores the archived old tree.
+
 Until a user has a newly promoted personal model, play uses the selected baseline. The old personal models remain available as archived play choices, but they are no longer the training parents.
-
-## Implementation order
-
-1. Add the rating table, bucket assignment, speed mapping, and the user time-control setting, without training yet.
-2. Add dump sampling, the per-player cap, and the sample manifest.
-3. Add the resumable one-time baseline job and artifact storage for the 14 models, without changing the live trainer.
-4. Add the position suite and require it before a new baseline is marked usable.
-5. After the job finishes and the suite passes, soft-reset the old tree and switch personal warm-start and play fallback to the new baselines.
-6. Retrain personal models from the new baselines with the existing serve gate.
 
 ## Open measurements
 
