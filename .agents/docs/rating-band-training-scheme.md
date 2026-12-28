@@ -134,13 +134,28 @@ A short human game remains the check for whether the bot feels like that rating.
 - Automatically retraining baselines on a schedule.
 - Using this document as approval to start the dump download or the training job.
 
+## Rollout
+
+Deploy the one-time baseline job first, and leave the current nightly baseline train and daily personal train running. The job writes the 14 new models beside the live models. It does not promote them, and the live trainer must ignore them.
+
+Run the job to completion. Require the position suite to pass on every new baseline before cutover. If a bucket fails, fix and rerun that bucket. Do not reset live models while any required baseline is missing or failing.
+
+Cut over in one pause of the training slot:
+
+1. Stop starting new baseline and personal fits.
+2. Soft-reset the current training tree with the existing nuclear reset: archive every current baseline and personal model, clear the parent-baseline pointer, reset both training queues, and hide pre-cutoff lineage on the Training page. Archived models stay playable. Games, split assignments, and stored weights are kept.
+3. Turn on the new scheme. Serve the matching frozen baseline for each user. Do not restart the old platform baseline train.
+4. Let personal training start again from those baselines, with the current serve gate.
+
+Until a user has a newly promoted personal model, play uses the selected baseline. The old personal models remain available as archived play choices, but they are no longer the training parents.
+
 ## Implementation order
 
 1. Add the rating table, bucket assignment, speed mapping, and the user time-control setting, without training yet.
 2. Add dump sampling, the per-player cap, and the sample manifest.
-3. Add the resumable one-time baseline job and artifact storage for the 14 models.
-4. Point personal warm-start and the no-personal-model fallback at the selected baseline. Remove the nightly platform baseline train from the new path only after the frozen models exist.
-5. Add the position suite and require it before a baseline or a newly failing personal model is served.
+3. Add the resumable one-time baseline job and artifact storage for the 14 models, without changing the live trainer.
+4. Add the position suite and require it before a new baseline is marked usable.
+5. After the job finishes and the suite passes, soft-reset the old tree and switch personal warm-start and play fallback to the new baselines.
 6. Retrain personal models from the new baselines with the existing serve gate.
 
 ## Open measurements
