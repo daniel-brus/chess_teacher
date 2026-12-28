@@ -25,6 +25,10 @@ def test_resolve_script_relpath_short_name() -> None:
     assert resolve_script_relpath("training_queue_reset") == "ops/training_queue_reset.py"
     assert resolve_script_relpath("start_model_tree") == "ops/start_model_tree.py"
     assert (
+        resolve_script_relpath("rating_band_baseline_job")
+        == "ops/rating_band_baseline_job.py"
+    )
+    assert (
         resolve_script_relpath("ops/backfill_candidate_evals.py")
         == "ops/backfill_candidate_evals.py"
     )
