@@ -15,4 +15,5 @@ boto3
 kubernetes
 redis
 mlflow==3.18.0
-tensorflow
+numpy==2.5.5
+tensorflow==2.22.1
