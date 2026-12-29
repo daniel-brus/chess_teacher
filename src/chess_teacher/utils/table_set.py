@@ -10,7 +10,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-
 from typing import Any
 
 from chess_teacher.utils.metadata_utils import TableMetadata

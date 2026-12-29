@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
-from urllib.request import urlretrieve
+
+import requests
 
 from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, write_dump_sample
 from chess_teacher.pipelines.baseline_dump.training import DumpBaselineTraining
@@ -25,6 +27,7 @@ logger = get_logger()
 _LICHESS_DUMP_URL = (
     "https://database.lichess.org/standard/lichess_db_standard_rated_{month}.pgn.zst"
 )
+_MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 
 
 def ensure_dump_file(dump: Path | None, month: str | None, download_dir: Path) -> Path:
@@ -32,10 +35,18 @@ def ensure_dump_file(dump: Path | None, month: str | None, download_dir: Path) -
         return dump
     if not month:
         raise ValueError("pass --dump or --month")
+    if _MONTH_RE.fullmatch(month) is None:
+        raise ValueError("month must look like YYYY-MM")
     download_dir.mkdir(parents=True, exist_ok=True)
     target = download_dir / f"lichess_db_standard_rated_{month}.pgn.zst"
     if not target.is_file():
-        urlretrieve(_LICHESS_DUMP_URL.format(month=month), target)
+        url = _LICHESS_DUMP_URL.format(month=month)
+        response = requests.get(url, timeout=120, stream=True)
+        response.raise_for_status()
+        with target.open("wb") as handle:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                if chunk:
+                    handle.write(chunk)
     return target
 
 
