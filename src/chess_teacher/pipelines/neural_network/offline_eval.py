@@ -11,7 +11,11 @@ from chess_teacher.pipelines.neural_network.create_training_set import (
     TrainingDatum,
     account_id_in_sql,
 )
-from chess_teacher.pipelines.neural_network.models import BaselineModel, BaselineModelStatus
+from chess_teacher.pipelines.neural_network.models import (
+    BaselineModel,
+    BaselineModelStatus,
+    GameSplitAssignment,
+)
 from chess_teacher.pipelines.neural_network.split_registry import get_split_registry
 from chess_teacher.pipelines.neural_network.splits import (
     DEFAULT_SPLIT_SALT,
@@ -19,6 +23,8 @@ from chess_teacher.pipelines.neural_network.splits import (
     SplitBucket,
     game_split_result,
 )
+from chess_teacher.pipelines.preprocessing.games import Game
+from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 
 
@@ -51,14 +57,23 @@ def load_registry_bucket_datums(
     split_version: str = DEFAULT_SPLIT_SALT,
     limit: int | None = None,
     extra_where: str | None = None,
-    tables=None,
+    games_class: type[Game] = Game,
+    moves_class: type[Move] = Move,
+    characteristics_class: type[MoveCharacteristics] = MoveCharacteristics,
+    splits_class: type[GameSplitAssignment] = GameSplitAssignment,
 ) -> list[TrainingDatum]:
     """Eligible moves for one registry bucket, lowest ``game_id`` first.
 
     ``limit`` is a complete-game move cap. ``None`` loads the whole bucket.
     """
     db = db_client or get_db_client()
-    return TrainingDataStore(db, tables=tables).fetch_registry_bucket_batch(
+    return TrainingDataStore(
+        db,
+        games_class=games_class,
+        moves_class=moves_class,
+        characteristics_class=characteristics_class,
+        splits_class=splits_class,
+    ).fetch_registry_bucket_batch(
         split_version=split_version,
         bucket=bucket.value,
         limit=limit,
@@ -74,7 +89,10 @@ def load_registry_val_datums(
     full: bool = False,
     extra_where: str | None = None,
     assign_if_missing: bool = True,
-    tables=None,
+    games_class: type[Game] = Game,
+    moves_class: type[Move] = Move,
+    characteristics_class: type[MoveCharacteristics] = MoveCharacteristics,
+    splits_class: type[GameSplitAssignment] = GameSplitAssignment,
 ) -> list[TrainingDatum]:
     """Load registry val: all games, or a lowest-``game_id`` complete-game prefix.
 
@@ -92,7 +110,10 @@ def load_registry_val_datums(
         split_version=split_version,
         limit=limit,
         extra_where=extra_where,
-        tables=tables,
+        games_class=games_class,
+        moves_class=moves_class,
+        characteristics_class=characteristics_class,
+        splits_class=splits_class,
     )
 
 

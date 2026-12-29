@@ -29,10 +29,10 @@ logger = get_logger()
 class StrengthRequest:
     """What one strength run should measure.
 
-    ``subject_spec`` is ``random``, ``stockfish:elo:N``, ``baseline:vN``, or
-    ``personal:{user_id}:{version}``. ``anchor_elo`` is the Stockfish ``UCI_Elo``
-    to start from. A one-sided score steps that anchor; it does not discard
-    the games.
+    ``subject_spec`` is ``random``, ``stockfish:elo:N``, ``baseline:vN``,
+    ``personal:{user_id}:{version}``, or ``dump:{speed}:{bucket}``.
+    ``anchor_elo`` is the Stockfish ``UCI_Elo`` to start from. A one-sided
+    score steps that anchor; it does not discard the games.
     """
 
     subject_spec: str
@@ -43,7 +43,7 @@ class StrengthRequest:
 
 
 def subject_needs_neural(spec: str) -> bool:
-    return spec.startswith("baseline:") or spec.startswith("personal:")
+    return spec.startswith("baseline:") or spec.startswith("personal:") or spec.startswith("dump:")
 
 
 def subject_weights_uri(spec: str, db_client: DatabaseClient) -> str:
@@ -70,6 +70,15 @@ def subject_weights_uri(spec: str, db_client: DatabaseClient) -> str:
         if personal is None or not personal.model_uri:
             raise ValueError(f"No weights for {spec}.")
         return personal.model_uri
+    if spec.startswith("dump:"):
+        from chess_teacher.bots.dump_baseline_score import parse_dump_subject
+        from chess_teacher.pipelines.baseline_dump.tables import DumpBucketBaseline
+
+        speed, bucket = parse_dump_subject(spec)
+        dump_row = DumpBucketBaseline.fetch_latest(db_client, speed=speed, bucket=bucket)
+        if dump_row is None or not dump_row.model_uri:
+            raise ValueError(f"No weights for {spec}.")
+        return dump_row.model_uri
     raise ValueError(f"{spec} has no neural weights")
 
 
@@ -150,9 +159,25 @@ def open_subject(spec: str, db_client: DatabaseClient, *, seed: int) -> ChessBot
             version=personal.version,
             display_name=f"Personal {version}",
         )
+    if spec.startswith("dump:"):
+        from chess_teacher.bots.dump_baseline_score import parse_dump_subject
+        from chess_teacher.pipelines.baseline_dump.tables import DumpBucketBaseline
+
+        speed, bucket = parse_dump_subject(spec)
+        dump_row = DumpBucketBaseline.fetch_latest(db_client, speed=speed, bucket=bucket)
+        if dump_row is None or not dump_row.model_uri:
+            raise ValueError(f"No weights for {spec}.")
+        from chess_teacher.bots.neural_baseline_bot import NeuralBaselineBot
+
+        return NeuralBaselineBot(
+            model_uri=dump_row.model_uri,
+            version=dump_row.version,
+            display_name=f"Dump {speed} {bucket} {dump_row.version}",
+        )
     raise ValueError(
         f"Unsupported subject {spec!r}. "
-        "Use random, stockfish:elo:N, baseline:vN, or personal:{user_id}:{version}."
+        "Use random, stockfish:elo:N, baseline:vN, personal:{user_id}:{version}, "
+        "or dump:{speed}:{bucket}."
     )
 
 

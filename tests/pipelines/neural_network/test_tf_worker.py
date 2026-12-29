@@ -11,6 +11,9 @@ from chess_teacher.pipelines.neural_network.tf_worker import fit_model, score_mo
 
 def test_fit_model_uses_hybrid_trainer_and_saves_metrics(monkeypatch: Any) -> None:
     class _Trainer:
+        def __init__(self, **_kwargs: object) -> None:
+            return None
+
         def fit(
             self,
             datums: list[object],

@@ -20,11 +20,18 @@ def fit_model(
     *,
     datums: list[TrainingDatum],
     weights_path: Path | None,
+    epochs: int | None = None,
+    batch_size: int | None = None,
 ) -> dict[str, Any]:
     """Fit the active hybrid board-state model and return its file and metrics."""
     from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
 
-    model, metrics = HybridBoardTrainer().fit(datums, weights_path=weights_path)
+    trainer_kwargs: dict[str, Any] = {}
+    if epochs is not None:
+        trainer_kwargs["epochs"] = epochs
+    if batch_size is not None:
+        trainer_kwargs["batch_size"] = batch_size
+    model, metrics = HybridBoardTrainer(**trainer_kwargs).fit(datums, weights_path=weights_path)
     out_path = Path(tempfile.mkdtemp(prefix="scheme_model_")) / "model.keras"
     HybridBoardTrainer.save(model, out_path)
     return {"model_path": str(out_path), "metrics": metrics}

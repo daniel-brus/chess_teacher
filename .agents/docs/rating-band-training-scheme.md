@@ -92,11 +92,14 @@ Baseline training is a long unscheduled job, started by hand, in the same style 
 The job must:
 
 - Build or refresh the 14 baselines, or a named subset.
-- Download or read already sampled dump games.
-- Convert ratings, filter, cap per player, and write a manifest of months, filters, seed, table version, and counts.
-- Score candidates, train, and save each baseline as a frozen artifact.
+- Download the monthly Lichess dump. The job does not take a local dump path.
+- Convert ratings, filter, cap per player, and write the sampled games into the `baseline_dump` schema.
+- Preprocess those games with the existing pipeline steps, pointed at the dump row classes.
+- Train each bucket with the existing training steps and dump settings: a larger move batch, more epochs, and a cold start. Buckets train one after another, because the app allows only one neural fit at a time.
+- Register the trained model as that bucket's baseline in `baseline_dump.bucket_baselines`. Live play does not read this table in the first pull request.
 - Checkpoint so a stopped run can resume without rescoring finished positions.
 - Run the position suite before a baseline is marked usable.
+- Score the trained bucket in the Elo arena against Stockfish, starting from that bucket's rating, clamped to Stockfish's `UCI_Elo` range.
 - Leave personal models untouched.
 
 Re-running the job is allowed when the dump sample, rating table, or model code changes. A successful run replaces the frozen set only after the new models pass the suite. Personal models keep the baseline id they started from until a later personal retrain is explicitly requested.
@@ -141,7 +144,7 @@ Ship this as two pull requests. Do not start the second until the first job has 
 
 ### Pull request 1: baseline job, live training unchanged
 
-Deploy the rating table, dump sampling, the resumable one-time job, artifact storage for the 14 models, and the position suite. Leave the current nightly baseline train and daily personal train running as they are. The job writes the new models beside the live models. It does not promote them, play does not serve them, and the live trainer ignores them.
+Deploy the rating table, dump sampling, the resumable one-time job, artifact storage for the 14 models, the position suite, and the arena score for each trained bucket. Leave the current nightly baseline train and daily personal train running as they are. The job writes the new models beside the live models. It does not promote them, play does not serve them, and the live trainer ignores them.
 
 Run the job by hand after that pull request is deployed. If a bucket fails the suite, fix and rerun that bucket. Do not reset live models while any required baseline is missing or failing.
 

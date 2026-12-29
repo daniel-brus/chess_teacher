@@ -10,7 +10,8 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from chess_teacher.pipelines.baseline_dump.job import ensure_dump_file, run_dump_baseline_job
+from chess_teacher.bots.dump_baseline_score import score_dump_baseline
+from chess_teacher.pipelines.baseline_dump.job import download_month_dump, run_dump_baseline_job
 from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
@@ -21,10 +22,7 @@ logger = get_logger()
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--dump", type=Path, default=None, help="Local Lichess PGN or PGN.zst")
-    parser.add_argument(
-        "--month", default=None, help="Download this YYYY-MM dump if --dump is omitted"
-    )
+    parser.add_argument("--month", required=True, help="Download this YYYY-MM Lichess dump")
     parser.add_argument("--download-dir", type=Path, default=Path("storage/lichess-dumps"))
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--speed", choices=("blitz", "rapid"), default=None)
@@ -32,10 +30,12 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-rounds", type=int, default=10_000)
     parser.add_argument("--sample-only", action="store_true")
+    parser.add_argument("--skip-score", action="store_true")
+    parser.add_argument("--arena-games", type=int, default=100)
     args = parser.parse_args()
     log_script_runtime_context(logger=logger, script="rating_band_baseline_job")
-    dump_path = ensure_dump_file(args.dump, args.month, args.download_dir)
-    run_dump_baseline_job(
+    dump_path = download_month_dump(args.month, args.download_dir)
+    results = run_dump_baseline_job(
         dump_path=dump_path,
         output_dir=args.output_dir,
         speed=args.speed,
@@ -45,6 +45,12 @@ def main() -> int:
         preprocess=not args.sample_only,
         train=not args.sample_only,
     )
+    if args.sample_only or args.skip_score:
+        return 0
+    for result in results:
+        if result.model is None:
+            continue
+        score_dump_baseline(result.model, games=max(1, args.arena_games))
     return 0
 
 

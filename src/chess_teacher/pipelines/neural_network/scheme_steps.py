@@ -278,13 +278,21 @@ class LoadTrainingBatchStep(PipelineStep):
 class TrainModelStep(PipelineStep):
     """Download parent weights if needed, then fit inside this step's child process."""
 
-    def __init__(self, *, process: StepProcess | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        process: StepProcess | None = None,
+        epochs: int | None = None,
+        batch_size: int | None = None,
+    ) -> None:
         # A fit that fails for memory is not retried in this process: the datums
         # are released while the child runs, and a second attempt would reload
         # TensorFlow into the same tight host. The next cron loads them again.
         # FitMemoryError (via StepProcessError) stays a real pipeline failure so
         # it ERROR-logs; the raised pre-check should make that rare.
         super().__init__(name="TrainModel", process=process, max_retries=0)
+        self.epochs = epochs
+        self.batch_size = batch_size
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         del db_client
@@ -325,6 +333,8 @@ class TrainModelStep(PipelineStep):
                 datums=datums,
                 parent_weights=None,
                 parent_uri=parent_uri,
+                epochs=self.epochs,
+                batch_size=self.batch_size,
             )
             del datums
             gc.collect()
@@ -343,7 +353,13 @@ class TrainModelStep(PipelineStep):
 
         # The child unpickles its own copy. Drop the parent's datums before
         # blocking on the fit so that RSS is free for the Keras step.
-        process.submit("fit", datums=datums, weights_path=weights_path)
+        process.submit(
+            "fit",
+            datums=datums,
+            weights_path=weights_path,
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+        )
         context.extras.pop("train_datums", None)
         del datums
         gc.collect()
@@ -771,7 +787,11 @@ def build_training_scheme_steps(
         PrepareTrainingStep(scheme),
         WaitForTrainingSlotStep(scheme),
         LoadTrainingBatchStep(scheme),
-        TrainModelStep(process=tensorflow),
+        TrainModelStep(
+            process=tensorflow,
+            epochs=getattr(scheme, "epochs", None),
+            batch_size=getattr(scheme, "batch_size", None),
+        ),
         PrepareEvaluationStep(scheme),
         ScoreEvaluationStep(process=tensorflow),
     ]

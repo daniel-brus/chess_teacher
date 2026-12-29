@@ -44,10 +44,17 @@ def remote_fit(
     datums: list[Any],
     parent_weights: Path | None,
     parent_uri: str | None = None,
+    epochs: int | None = None,
+    batch_size: int | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fit on the laptop. Returns the downloaded model path and metrics."""
     batch, contract_fields = _encode_batch(client, datums)
     parent = _weight_bytes(storage, weights_uri=parent_uri, weights_path=parent_weights)
+    fit_fields = dict(contract_fields)
+    if epochs is not None:
+        fit_fields["epochs"] = epochs
+    if batch_size is not None:
+        fit_fields["batch_size"] = batch_size
     if _direct_inputs(client):
         inputs = {"batch": batch}
         if parent is not None:
@@ -55,7 +62,7 @@ def remote_fit(
         result, model = _run_direct(
             client,
             "fit",
-            contract_fields,
+            fit_fields,
             inputs,
             idempotency_key=f"{run_id}:fit",
             want_model=True,
@@ -65,7 +72,9 @@ def remote_fit(
             raise PartialTrainingError("fit did not return metrics")
         return _write_model(model), metrics
 
-    batch_key, contract_fields = _store_encoded(storage, f"{_PREFIX}/{run_id}/train", batch, contract_fields)
+    batch_key, contract_fields = _store_encoded(
+        storage, f"{_PREFIX}/{run_id}/train", batch, contract_fields
+    )
     parent_key = f"{_PREFIX}/{run_id}/parent.keras"
     model_key = f"{_PREFIX}/{run_id}/model.keras"
     parent_url = _weights_download_url(
@@ -78,7 +87,7 @@ def remote_fit(
         "batch_url": _require_get(storage, batch_key),
         "parent_url": parent_url,
         "model_put_url": _require_put(storage, model_key),
-        **contract_fields,
+        **fit_fields,
     }
     try:
         result = client.run("fit", payload, idempotency_key=f"{run_id}:fit")
@@ -118,7 +127,9 @@ def remote_score(
             raise PartialTrainingError("score did not return metrics")
         return _metrics(result.get("candidate_eval")), _metrics(result.get("parent_eval"))
 
-    batch_key, contract_fields = _store_encoded(storage, f"{_PREFIX}/{run_id}/eval", batch, contract_fields)
+    batch_key, contract_fields = _store_encoded(
+        storage, f"{_PREFIX}/{run_id}/eval", batch, contract_fields
+    )
     model_key = f"{_PREFIX}/{run_id}/candidate.keras"
     parent_key = f"{_PREFIX}/{run_id}/score-parent.keras"
     storage.write_bytes(model_key, model_path.read_bytes(), overwrite=True)
@@ -169,7 +180,9 @@ def remote_score_weights(
             raise PartialTrainingError("score_weights did not return metrics")
         return _metrics(result.get("metrics"))
 
-    batch_key, contract_fields = _store_encoded(storage, f"{_PREFIX}/{run_id}/eval", batch, contract_fields)
+    batch_key, contract_fields = _store_encoded(
+        storage, f"{_PREFIX}/{run_id}/eval", batch, contract_fields
+    )
     weights_key = f"{_PREFIX}/{run_id}/baseline.keras"
     weights_url = _weights_download_url(
         storage,
@@ -204,7 +217,7 @@ def _direct_inputs(client: EngineWorkerClient) -> bool:
 def _run_direct(
     client: EngineWorkerClient,
     op: str,
-    contract_fields: dict[str, int],
+    contract_fields: dict[str, Any],
     inputs: dict[str, bytes],
     *,
     idempotency_key: str,
@@ -226,9 +239,7 @@ def _run_direct(
     return result, model
 
 
-def _upload(
-    client: EngineWorkerClient, job_id: str, name: str, data: bytes
-) -> Callable[[], None]:
+def _upload(client: EngineWorkerClient, job_id: str, name: str, data: bytes) -> Callable[[], None]:
     def send() -> None:
         client.put_input(job_id, name, data)
 

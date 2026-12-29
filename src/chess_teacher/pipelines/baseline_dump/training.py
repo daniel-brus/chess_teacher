@@ -1,8 +1,8 @@
 """Train one rating-band baseline from the dump tables.
 
 Uses the existing training steps. It does not write the live baseline model
-table, and it does not promote. Each round still caps the batch. The job
-repeats rounds until the dump queue is empty.
+table, and it does not promote. Each round uses the dump batch and epoch
+settings. The job repeats rounds until the dump queue is empty.
 """
 
 from __future__ import annotations
@@ -11,7 +11,13 @@ import json
 from pathlib import Path
 from typing import Any
 
-from chess_teacher.pipelines.baseline_dump.tables import dump_game_tables
+from chess_teacher.pipelines.baseline_dump.tables import (
+    DumpBucketBaseline,
+    DumpGame,
+    DumpGameSplitAssignment,
+    DumpMove,
+    DumpMoveCharacteristics,
+)
 from chess_teacher.pipelines.neural_network.create_training_set import (
     TrainingDataStore,
     TrainingDatum,
@@ -20,10 +26,6 @@ from chess_teacher.pipelines.neural_network.create_training_set import (
 from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
 from chess_teacher.pipelines.neural_network.models import PROCESSED_FLAG_BASELINE
 from chess_teacher.pipelines.neural_network.offline_eval import load_registry_val_datums
-from chess_teacher.pipelines.neural_network.pipeline_steps import (
-    MAX_MOVES_PER_BASELINE_BATCH,
-    MAX_MOVES_PER_REGISTRY_VAL_EVAL,
-)
 from chess_teacher.pipelines.neural_network.split_registry import SplitRegistry
 from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
 from chess_teacher.pipelines.neural_network.training_scheme import (
@@ -32,6 +34,14 @@ from chess_teacher.pipelines.neural_network.training_scheme import (
     PromotionDecision,
 )
 from chess_teacher.utils.db.client import DatabaseClient
+from chess_teacher.utils.general_utils import get_current_datetime
+
+# Far above the live 10,000-move incremental batch. The job still repeats
+# rounds, because one bucket can hold more moves than one fit should load.
+DUMP_MAX_MOVES_PER_BATCH = 50_000
+DUMP_MAX_MOVES_PER_VAL_EVAL = 20_000
+DUMP_EPOCHS = 40
+DUMP_BATCH_SIZE = 128
 
 
 class DumpBaselineTraining:
@@ -40,6 +50,8 @@ class DumpBaselineTraining:
     split_version = DEFAULT_SPLIT_SALT
     min_new_moves = 1
     considers_parent_baseline = False
+    epochs = DUMP_EPOCHS
+    batch_size = DUMP_BATCH_SIZE
 
     def __init__(self, *, speed: str, bucket: str, account_id: str, artifact_dir: Path) -> None:
         self.speed = speed
@@ -47,6 +59,25 @@ class DumpBaselineTraining:
         self.account_id = account_id
         self.artifact_dir = artifact_dir
         self.pipeline_name = f"dump_baseline_{speed}_{bucket}"
+
+    def _store(self, db_client: DatabaseClient) -> TrainingDataStore:
+        return TrainingDataStore(
+            db_client,
+            games_class=DumpGame,
+            moves_class=DumpMove,
+            characteristics_class=DumpMoveCharacteristics,
+            splits_class=DumpGameSplitAssignment,
+        )
+
+    def _registry(self, db_client: DatabaseClient) -> SplitRegistry:
+        return SplitRegistry(
+            db_client,
+            split_version=self.split_version,
+            games_class=DumpGame,
+            moves_class=DumpMove,
+            characteristics_class=DumpMoveCharacteristics,
+            splits_class=DumpGameSplitAssignment,
+        )
 
     def _where(self) -> str:
         return account_id_in_sql([self.account_id])
@@ -58,42 +89,41 @@ class DumpBaselineTraining:
         del db_client
 
     def count_pending(self, db_client: DatabaseClient) -> int:
-        return TrainingDataStore(db_client, tables=dump_game_tables()).count_unprocessed_train(
+        return self._store(db_client).count_unprocessed_train(
             split_version=self.split_version,
             flag_column=PROCESSED_FLAG_BASELINE,
             extra_where=self._where(),
         )
 
     def resolve_parent(self, db_client: DatabaseClient) -> ModelHandle | None:
-        del db_client
-        latest = self.artifact_dir / "latest.json"
-        if not latest.is_file():
+        latest = DumpBucketBaseline.fetch_latest(db_client, speed=self.speed, bucket=self.bucket)
+        if latest is None or not latest.model_uri:
             return None
-        payload = json.loads(latest.read_text(encoding="utf-8"))
         return ModelHandle(
-            key=str(payload["version"]),
-            weights_uri=str(payload["model_uri"]),
+            key=latest.version,
+            weights_uri=latest.model_uri,
             compatible=True,
             kind="dump_baseline",
         )
 
     def load_train_batch(self, db_client: DatabaseClient) -> tuple[list[TrainingDatum], list[str]]:
-        return TrainingDataStore(
-            db_client, tables=dump_game_tables()
-        ).fetch_unprocessed_train_batch(
+        return self._store(db_client).fetch_unprocessed_train_batch(
             split_version=self.split_version,
             flag_column=PROCESSED_FLAG_BASELINE,
             extra_where=self._where(),
-            limit=MAX_MOVES_PER_BASELINE_BATCH,
+            limit=DUMP_MAX_MOVES_PER_BATCH,
         )
 
     def load_eval_datums(self, db_client: DatabaseClient) -> list[TrainingDatum]:
         return load_registry_val_datums(
             db_client,
             split_version=self.split_version,
-            limit=MAX_MOVES_PER_REGISTRY_VAL_EVAL,
+            limit=DUMP_MAX_MOVES_PER_VAL_EVAL,
             extra_where=self._where(),
-            tables=dump_game_tables(),
+            games_class=DumpGame,
+            moves_class=DumpMove,
+            characteristics_class=DumpMoveCharacteristics,
+            splits_class=DumpGameSplitAssignment,
         )
 
     def fit(
@@ -104,7 +134,9 @@ class DumpBaselineTraining:
     ) -> tuple[Any, dict[str, float]]:
         from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
 
-        return HybridBoardTrainer().fit(datums, weights_path=weights_path)
+        return HybridBoardTrainer(epochs=self.epochs, batch_size=self.batch_size).fit(
+            datums, weights_path=weights_path
+        )
 
     def save(self, model: Any, path: Path) -> None:
         from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
@@ -112,12 +144,10 @@ class DumpBaselineTraining:
         HybridBoardTrainer.save(model, path)
 
     def next_version(self, db_client: DatabaseClient) -> str:
-        del db_client
-        latest = self.artifact_dir / "latest.json"
-        if not latest.is_file():
+        latest = DumpBucketBaseline.fetch_latest(db_client, speed=self.speed, bucket=self.bucket)
+        if latest is None:
             return "v1"
-        payload = json.loads(latest.read_text(encoding="utf-8"))
-        current = str(payload.get("version") or "v0")
+        current = latest.version
         if current.startswith("v") and current[1:].isdigit():
             return f"v{int(current[1:]) + 1}"
         return "v1"
@@ -132,7 +162,23 @@ class DumpBaselineTraining:
         metrics_json: str,
         parent: ModelHandle | None,
     ) -> ModelHandle:
-        del db_client, parent
+        del parent
+        trained_at = get_current_datetime()
+        row = DumpBucketBaseline(
+            id=DumpBucketBaseline.generate_id({
+                "speed": self.speed,
+                "bucket": self.bucket,
+                "version": version,
+            }),
+            speed=self.speed,
+            bucket=self.bucket,
+            version=version,
+            model_uri=model_uri,
+            trained_at=trained_at,
+            mlflow_run_id=mlflow_run_id,
+            eligible=False,
+        )
+        row.save_to_db(db_client)
         self.artifact_dir.mkdir(parents=True, exist_ok=True)
         payload = {
             "speed": self.speed,
@@ -158,21 +204,13 @@ class DumpBaselineTraining:
         )
 
     def mark_trained(self, db_client: DatabaseClient, game_ids: list[str]) -> None:
-        SplitRegistry(
-            db_client,
-            split_version=self.split_version,
-            tables=dump_game_tables(),
-        ).mark_processed(
+        self._registry(db_client).mark_processed(
             game_ids,
             flag_column=PROCESSED_FLAG_BASELINE,
         )
 
     def note_rejected(self, db_client: DatabaseClient, game_ids: list[str]) -> None:
-        SplitRegistry(
-            db_client,
-            split_version=self.split_version,
-            tables=dump_game_tables(),
-        ).note_attempt(
+        self._registry(db_client).note_attempt(
             game_ids,
             flag_column=PROCESSED_FLAG_BASELINE,
         )

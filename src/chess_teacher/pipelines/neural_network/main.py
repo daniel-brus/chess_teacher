@@ -32,6 +32,7 @@ def run_training_scheme_pipeline(
     user_id: str | None = None,
     account_id: str | None = None,
     progress_window: ProgressWindow | None = None,
+    lock_timeout_hours: float = 6.0,
 ) -> PipelineRunResult:
     """Train, score on the scheme's registry val, and optionally promote."""
     pipeline = Pipeline(
@@ -41,7 +42,7 @@ def run_training_scheme_pipeline(
         steps=build_training_scheme_steps(scheme, promote=promote),
         progress_window=progress_window,
         # Training can exceed the default 1h lock window.
-        lock_timeout_hours=6.0,
+        lock_timeout_hours=lock_timeout_hours,
     )
     return pipeline.run()
 

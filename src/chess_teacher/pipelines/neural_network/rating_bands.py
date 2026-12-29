@@ -280,6 +280,25 @@ def to_chess_com_rating(
     return convert_lichess_rating(rating, speed)
 
 
+# Representative Chess.com rating used as the arena starting anchor.
+# Open buckets use a point inside the band: 600 below 700, 2350 at 2200+.
+_BUCKET_ARENA_RATING: dict[RatingBucket, int] = {
+    RatingBucket.UNDER_700: 600,
+    RatingBucket.RATING_700_1000: 850,
+    RatingBucket.RATING_1000_1300: 1150,
+    RatingBucket.RATING_1300_1600: 1450,
+    RatingBucket.RATING_1600_1900: 1750,
+    RatingBucket.RATING_1900_2200: 2050,
+    RatingBucket.OVER_2200: 2350,
+}
+
+
+def bucket_arena_rating(bucket: RatingBucket | str) -> int:
+    """Chess.com rating that represents one baseline bucket in the Elo arena."""
+    key = bucket if isinstance(bucket, RatingBucket) else RatingBucket(bucket)
+    return _BUCKET_ARENA_RATING[key]
+
+
 def bucket_for_rating(
     rating: float,
     *,
