@@ -8,12 +8,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.models import GameSplitAssignment
-from chess_teacher.pipelines.neural_network.split_registry import (
+from chess_teacher.pipelines.neural_network.data.models import GameSplitAssignment
+from chess_teacher.pipelines.neural_network.data.split_registry import (
     SplitRegistry,
     clear_personal_processed,
 )
-from chess_teacher.pipelines.neural_network.splits import (
+from chess_teacher.pipelines.neural_network.data.splits import (
     DEFAULT_SPLIT_SALT,
     SplitBucket,
     game_split_bucket,

@@ -5,7 +5,7 @@ from __future__ import annotations
 import chess
 import numpy as np
 
-from chess_teacher.pipelines.neural_network.board_tensor import (
+from chess_teacher.pipelines.neural_network.model.board_tensor import (
     BOARD_TENSOR_CHANNELS,
     BOARD_TENSOR_SHAPE,
     BOARD_TENSOR_VERSION,

@@ -7,10 +7,13 @@ from datetime import UTC, datetime
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import BaselineModel, PersonalModel
-from chess_teacher.pipelines.neural_network.training_score_backfill import (
+from chess_teacher.pipelines.neural_network.data.models import BaselineModel, PersonalModel
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.training_score_backfill import (
     apply_limit,
     backfill_run_id,
     group_targets,

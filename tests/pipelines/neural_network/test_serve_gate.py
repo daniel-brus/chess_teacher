@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.ply_weights import DEFAULT_USER_STYLE_DISAGREE_BOOST
-from chess_teacher.pipelines.neural_network.serve_gate import (
+from chess_teacher.pipelines.neural_network.model.ply_weights import (
+    DEFAULT_USER_STYLE_DISAGREE_BOOST,
+)
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.serve_gate import (
     evaluate_serve_gate,
     evaluate_serve_gate_metrics,
     serve_gate_reason,

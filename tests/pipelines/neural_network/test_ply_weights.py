@@ -7,11 +7,11 @@ from datetime import UTC, datetime
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_MOVE_FEAT_KEYS,
     MOVE_FEAT_DIM,
 )
-from chess_teacher.pipelines.neural_network.ply_weights import (
+from chess_teacher.pipelines.neural_network.model.ply_weights import (
     baseline_disagree_strength,
     candidate_style_sample_weights,
     labeled_delta_vs_best_pawns,

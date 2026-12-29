@@ -18,17 +18,17 @@ from chess_teacher.pipelines.baseline_dump.tables import (
     DumpMove,
     DumpMoveCharacteristics,
 )
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     TrainingDataStore,
     TrainingDatum,
     account_id_in_sql,
 )
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import PROCESSED_FLAG_BASELINE
-from chess_teacher.pipelines.neural_network.offline_eval import load_registry_val_datums
-from chess_teacher.pipelines.neural_network.split_registry import SplitRegistry
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
-from chess_teacher.pipelines.neural_network.training_scheme import (
+from chess_teacher.pipelines.neural_network.data.models import PROCESSED_FLAG_BASELINE
+from chess_teacher.pipelines.neural_network.data.split_registry import SplitRegistry
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.offline_eval import load_registry_val_datums
+from chess_teacher.pipelines.neural_network.training.training_scheme import (
     ModelHandle,
     ParentBaselineDecision,
     PromotionDecision,
@@ -132,14 +132,14 @@ class DumpBaselineTraining:
         *,
         weights_path: Path | None,
     ) -> tuple[Any, dict[str, float]]:
-        from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
+        from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
 
         return HybridBoardTrainer(epochs=self.epochs, batch_size=self.batch_size).fit(
             datums, weights_path=weights_path
         )
 
     def save(self, model: Any, path: Path) -> None:
-        from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
+        from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
 
         HybridBoardTrainer.save(model, path)
 

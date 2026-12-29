@@ -17,7 +17,9 @@ CHECKPOINT_MERGE = MergeStrategy(
 _DEFAULT_CHECKPOINT_PERCENT = 10
 
 
-def checkpoint_percent_from_env(env_var: str, *, default: int = _DEFAULT_CHECKPOINT_PERCENT) -> int | None:
+def checkpoint_percent_from_env(
+    env_var: str, *, default: int = _DEFAULT_CHECKPOINT_PERCENT
+) -> int | None:
     """Read a checkpoint interval (percent) from env; ``0`` or invalid disables checkpoints."""
     raw = get_optional_env_variable(env_var)
     if raw is None:

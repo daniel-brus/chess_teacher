@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
-    MAX_CANDIDATES,
-    MOVE_FEAT_DIM,
-)
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
+)
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
 )
 
 

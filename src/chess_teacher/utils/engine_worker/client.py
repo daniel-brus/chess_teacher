@@ -106,7 +106,11 @@ class EngineWorkerClient:
         *,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        if op in _TRAIN_OPS and not payload.get("batch_contract") and not payload.get("direct_inputs"):
+        if (
+            op in _TRAIN_OPS
+            and not payload.get("batch_contract")
+            and not payload.get("direct_inputs")
+        ):
             self.assert_same_build()
         body = self._request(
             "POST",

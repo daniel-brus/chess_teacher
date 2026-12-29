@@ -6,15 +6,18 @@ import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
     TrainingState,
 )
-from chess_teacher.pipelines.neural_network.training_progress import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.training_progress import (
     LineageLayout,
     LineageNode,
     MetricKind,
@@ -30,7 +33,7 @@ from chess_teacher.pipelines.neural_network.training_progress import (
     score_table_records,
     series_label,
 )
-from chess_teacher.pipelines.neural_network.training_scores import (
+from chess_teacher.pipelines.neural_network.training.training_scores import (
     TrainingScore,
     training_score_from_eval,
 )

@@ -6,7 +6,7 @@ import chess
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.move_encoding import (
+from chess_teacher.pipelines.neural_network.model.move_encoding import (
     POLICY_VOCAB_SIZE,
     MoveEncoder,
     select_move_from_logits,

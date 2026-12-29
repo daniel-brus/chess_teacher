@@ -27,7 +27,9 @@ from chess_teacher.pipelines.baseline_dump.training import (
     DumpBaselineTraining,
 )
 from chess_teacher.pipelines.ingestion.pipeline_steps import LoadIngestedFilesToDB
-from chess_teacher.pipelines.neural_network.pipeline_steps import MAX_MOVES_PER_BASELINE_BATCH
+from chess_teacher.pipelines.neural_network.training.pipeline_steps import (
+    MAX_MOVES_PER_BASELINE_BATCH,
+)
 from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.pipelines.preprocessing.pipeline_steps import RawGamesToGamesStep
 from chess_teacher.utils.chess_utils.rating_bands import bucket_arena_rating

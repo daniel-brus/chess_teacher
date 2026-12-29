@@ -24,8 +24,8 @@ Optional::
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.neural_network.offline_catch_up import main
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.offline.offline_catch_up import main
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
 

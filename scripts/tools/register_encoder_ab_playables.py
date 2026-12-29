@@ -19,12 +19,15 @@ from dataclasses import replace
 from pathlib import Path
 
 from chess_teacher.bots.presets import invalidate_baseline_presets_cache, list_baseline_presets
-from chess_teacher.pipelines.neural_network.board_tensor import (
+from chess_teacher.pipelines.neural_network.data.models import BaselineModel, BaselineModelStatus
+from chess_teacher.pipelines.neural_network.model.board_tensor import (
     BOARD_TENSOR_CHANNELS,
     BOARD_TENSOR_VERSION,
 )
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.models import BaselineModel, BaselineModelStatus
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.general_utils import get_current_datetime
 from chess_teacher.utils.logging import get_logger

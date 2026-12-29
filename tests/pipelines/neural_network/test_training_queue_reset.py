@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from chess_teacher.pipelines.neural_network.split_registry import SplitRegistry
-from chess_teacher.pipelines.neural_network.training_queue_reset import reset_training_queues
+from chess_teacher.pipelines.neural_network.data.split_registry import SplitRegistry
+from chess_teacher.pipelines.neural_network.training.training_queue_reset import (
+    reset_training_queues,
+)
 from scripts.ops.training_queue_reset import main
 
 

@@ -6,10 +6,10 @@ from dataclasses import replace
 
 from chess_teacher.bots.arena import UCI_ELO_MAX, UCI_ELO_MIN
 from chess_teacher.bots.neural_baseline_bot import NeuralBaselineBot
+from chess_teacher.bots.position_suite import evaluate_suite
 from chess_teacher.bots.strength_steps import StrengthRequest, run_baseline_strength_pipeline
 from chess_teacher.pipelines.baseline_dump.tables import DumpBucketBaseline
-from chess_teacher.pipelines.neural_network.models import StrengthRating
-from chess_teacher.pipelines.neural_network.position_suite import evaluate_suite
+from chess_teacher.pipelines.neural_network.data.models import StrengthRating
 from chess_teacher.utils.chess_utils.rating_bands import bucket_arena_rating
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 from chess_teacher.utils.general_utils import generate_ident_is_literal

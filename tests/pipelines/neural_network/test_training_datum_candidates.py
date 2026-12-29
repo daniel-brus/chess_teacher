@@ -5,11 +5,11 @@ from __future__ import annotations
 import chess
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import TrainingDatumBuilder
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     MOVE_FEAT_DIM,
     build_candidate_payload,
 )
-from chess_teacher.pipelines.neural_network.create_training_set import TrainingDatumBuilder
 from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.utils.chess_utils import Color
 

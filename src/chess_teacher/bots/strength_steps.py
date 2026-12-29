@@ -9,13 +9,13 @@ from chess_teacher.bots.base import ChessBot
 from chess_teacher.bots.presets import parse_personal_preset_key
 from chess_teacher.bots.random_bot import RandomBot
 from chess_teacher.bots.stockfish_bot import StockfishBot
-from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     PersonalModel,
     StrengthGame,
     StrengthRating,
 )
+from chess_teacher.pipelines.neural_network.training.mlflow_utils import MLflowTracker
 from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.general_utils import generate_ident_is_literal, get_current_datetime
 from chess_teacher.utils.logging import get_logger
@@ -86,8 +86,8 @@ def _remote_match(request: StrengthRequest, weights_uri: str) -> SubjectMatch:
     from uuid import uuid4
 
     from chess_teacher.bots.arena import FinishedGame, RatingFit, SubjectMatch
-    from chess_teacher.pipelines.neural_network.keras_weights import presign_keras_weights_url
-    from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+    from chess_teacher.pipelines.neural_network.model.keras_weights import presign_keras_weights_url
+    from chess_teacher.pipelines.neural_network.training.mlflow_utils import MLflowTracker
     from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S, EngineWorkerClient
     from chess_teacher.utils.object_storage.factory import get_raw_storage
 

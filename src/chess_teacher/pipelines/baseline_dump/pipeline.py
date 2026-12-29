@@ -23,7 +23,7 @@ from chess_teacher.pipelines.baseline_dump.tables import (
 )
 from chess_teacher.pipelines.baseline_dump.training import DumpBaselineTraining
 from chess_teacher.pipelines.ingestion.pipeline_steps import LoadIngestedFilesToDB
-from chess_teacher.pipelines.neural_network.main import run_training_scheme_pipeline
+from chess_teacher.pipelines.neural_network.training.main import run_training_scheme_pipeline
 from chess_teacher.pipelines.preprocessing.main import run_preprocessing_pipeline
 from chess_teacher.platform.account import AccountPlatform
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client

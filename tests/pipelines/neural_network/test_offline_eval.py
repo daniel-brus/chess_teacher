@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.offline_eval import load_registry_val_datums
+from chess_teacher.pipelines.neural_network.training.offline_eval import load_registry_val_datums
 
 
 def test_load_registry_val_datums_requires_limit_unless_full() -> None:

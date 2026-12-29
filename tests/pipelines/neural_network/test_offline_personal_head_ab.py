@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.neural_network.offline_personal_head_ab import (
+from chess_teacher.pipelines.neural_network.offline.offline_personal_head_ab import (
     _ARM_FREEZE,
     _ARMS,
     format_report,

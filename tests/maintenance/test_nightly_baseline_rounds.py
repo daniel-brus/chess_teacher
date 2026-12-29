@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from chess_teacher.maintenance import main as nightly
-from chess_teacher.pipelines.neural_network.schemes import ModelTraining
+from chess_teacher.pipelines.neural_network.training.schemes import ModelTraining
 from chess_teacher.utils.pipeline_utils.pipeline_helpers import (
     PipelineResult,
     PipelineRunResult,

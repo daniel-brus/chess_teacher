@@ -29,13 +29,16 @@ from __future__ import annotations
 import argparse
 import time
 
-from chess_teacher.pipelines.neural_network.eval_metrics import (
+from chess_teacher.pipelines.neural_network.data.splits import (
+    DEFAULT_SPLIT_SALT,
+    format_split_summary,
+)
+from chess_teacher.pipelines.neural_network.model.train import BaselineTrainer
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
     evaluate_datums,
     format_eval_metrics,
 )
-from chess_teacher.pipelines.neural_network.offline_eval import load_registry_split
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT, format_split_summary
-from chess_teacher.pipelines.neural_network.train import BaselineTrainer
+from chess_teacher.pipelines.neural_network.training.offline_eval import load_registry_split
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
@@ -85,7 +88,9 @@ def run_offline_train_eval(
     t0 = time.perf_counter()
     model, train_metrics = trainer.fit(train)
     fit_s = time.perf_counter() - t0
-    logger.info("Train fit done in %.1fs train_top1=%.4f", fit_s, train_metrics.get("masked_cand_top1", 0))
+    logger.info(
+        "Train fit done in %.1fs train_top1=%.4f", fit_s, train_metrics.get("masked_cand_top1", 0)
+    )
 
     print("\n=== eval metrics (stratified) ===")
     val_metrics = evaluate_datums(model, val)

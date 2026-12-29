@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from chess_teacher.pipelines.ingestion.main import run_ingestion_pipeline
 from chess_teacher.pipelines.modes import PipelineMode
-from chess_teacher.pipelines.neural_network.main import run_personal_training_pipeline
+from chess_teacher.pipelines.neural_network.training.main import run_personal_training_pipeline
 from chess_teacher.pipelines.preprocessing.main import run_preprocessing_pipeline
 from chess_teacher.platform.account import Account
 from chess_teacher.platform.user import User

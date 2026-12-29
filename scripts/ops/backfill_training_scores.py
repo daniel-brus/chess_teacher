@@ -25,12 +25,14 @@ import argparse
 import gc
 from typing import Any
 
-from chess_teacher.pipelines.neural_network.create_training_set import account_id_in_sql
-from chess_teacher.pipelines.neural_network.models import BaselineModel, PersonalModel
-from chess_teacher.pipelines.neural_network.offline_eval import load_registry_val_datums
-from chess_teacher.pipelines.neural_network.pipeline_steps import MAX_MOVES_PER_REGISTRY_VAL_EVAL
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
-from chess_teacher.pipelines.neural_network.training_score_backfill import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import account_id_in_sql
+from chess_teacher.pipelines.neural_network.data.models import BaselineModel, PersonalModel
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT
+from chess_teacher.pipelines.neural_network.training.offline_eval import load_registry_val_datums
+from chess_teacher.pipelines.neural_network.training.pipeline_steps import (
+    MAX_MOVES_PER_REGISTRY_VAL_EVAL,
+)
+from chess_teacher.pipelines.neural_network.training.training_score_backfill import (
     ScoreTarget,
     apply_limit,
     group_targets,
@@ -38,7 +40,7 @@ from chess_teacher.pipelines.neural_network.training_score_backfill import (
     select_score_targets,
     training_score_for_backfill,
 )
-from chess_teacher.pipelines.neural_network.training_scores import TrainingScore
+from chess_teacher.pipelines.neural_network.training.training_scores import TrainingScore
 from chess_teacher.platform.user import User
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 from chess_teacher.utils.logging import get_logger
@@ -151,13 +153,13 @@ def _score_group(
         logger.warning("Empty val set user=%s; skipping %s models", user_id, len(targets))
         return 0, len(targets)
 
-    from chess_teacher.pipelines.neural_network.eval_metrics import (
-        EvalMetrics,
-        score_models_on_datums,
-    )
-    from chess_teacher.pipelines.neural_network.train import (
+    from chess_teacher.pipelines.neural_network.model.train import (
         clear_candidate_style_model_cache,
         load_candidate_style_from_uri,
+    )
+    from chess_teacher.pipelines.neural_network.training.eval_metrics import (
+        EvalMetrics,
+        score_models_on_datums,
     )
 
     written = 0

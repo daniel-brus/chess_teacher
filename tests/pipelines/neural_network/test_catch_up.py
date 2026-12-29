@@ -7,8 +7,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import catch_up
-from chess_teacher.pipelines.neural_network.pipeline_steps import MIN_NEW_MOVES_BASELINE
+from chess_teacher.pipelines.neural_network.training import catch_up
+from chess_teacher.pipelines.neural_network.training.pipeline_steps import MIN_NEW_MOVES_BASELINE
 from chess_teacher.utils.pipeline_utils.pipeline_helpers import (
     PipelineResult,
     PipelineRunResult,

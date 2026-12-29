@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import mlflow_utils
+from chess_teacher.pipelines.neural_network.training import mlflow_utils
 from scripts.ops import mlflow_db_upgrade
 from scripts.utils.run_script_job import resolve_script_relpath
 

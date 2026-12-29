@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.split_steps import AssignGameSplitsStep
+from chess_teacher.pipelines.neural_network.data.split_steps import AssignGameSplitsStep
 from chess_teacher.pipelines.preprocessing.main import run_preprocessing_pipeline
 from chess_teacher.pipelines.preprocessing.pipeline_steps import (
     EnrichExpensiveMoveCharacteristicsStep,

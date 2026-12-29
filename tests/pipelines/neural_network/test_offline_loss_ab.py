@@ -10,7 +10,7 @@ import chess
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network import offline_loss_ab as loss_ab
+from chess_teacher.pipelines.neural_network.offline import offline_loss_ab as loss_ab
 
 
 class _Datum:

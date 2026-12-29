@@ -14,7 +14,7 @@ from chess_teacher.utils.exception_utils import ConfigError, DatabaseError, Meta
 from chess_teacher.utils.logging import get_logger
 
 if TYPE_CHECKING:
-    from chess_teacher.pipelines.neural_network.models import PersonalModel
+    from chess_teacher.pipelines.neural_network.data.models import PersonalModel
 
 BASELINE_PRESET_PREFIX = "baseline:"
 PERSONAL_PRESET_PREFIX = "personal:"
@@ -191,7 +191,7 @@ def reset_baseline_presets_cache_for_tests() -> None:
 
 def _fetch_baseline_presets_from_db(db_client: DatabaseClient) -> list[BotPreset]:
     """Load playable baseline presets from Postgres (uncached)."""
-    from chess_teacher.pipelines.neural_network.models import (
+    from chess_teacher.pipelines.neural_network.data.models import (
         BaselineModel,
         BaselineModelStatus,
     )
@@ -252,7 +252,7 @@ def list_baseline_presets(
 
 
 def _personal_preset(row: PersonalModel) -> BotPreset | None:
-    from chess_teacher.pipelines.neural_network.models import BaselineModelStatus
+    from chess_teacher.pipelines.neural_network.data.models import BaselineModelStatus
 
     model_uri = row.model_uri
     if model_uri is None or not row.looks_like_candidate_style():
@@ -274,7 +274,7 @@ def _personal_preset(row: PersonalModel) -> BotPreset | None:
 
 def _platform_fallback_preset(db_client: DatabaseClient) -> BotPreset | None:
     """Current platform production model, labeled as the personal-bot fallback."""
-    from chess_teacher.pipelines.neural_network.models import (
+    from chess_teacher.pipelines.neural_network.data.models import (
         BaselineModel,
         BaselineModelStatus,
     )
@@ -311,7 +311,7 @@ def list_personal_play_presets(
             if now - cached_at < _BASELINE_PRESETS_CACHE_TTL_SEC:
                 return list(presets), using_fallback
 
-    from chess_teacher.pipelines.neural_network.models import (
+    from chess_teacher.pipelines.neural_network.data.models import (
         BaselineModelStatus,
         PersonalModel,
     )

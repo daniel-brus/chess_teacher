@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import argparse
 
-from chess_teacher.pipelines.neural_network.mlflow_utils import (
+from chess_teacher.pipelines.neural_network.training.mlflow_utils import (
     _log_tracking_uri,
     mlflow_tracking_schema_status,
     resolve_mlflow_tracking_uri,

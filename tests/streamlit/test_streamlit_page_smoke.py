@@ -118,9 +118,14 @@ def test_training_page_renders_scores_and_lineage(
 ) -> None:
     from datetime import UTC, datetime
 
-    from chess_teacher.pipelines.neural_network.models import BaselineModel, BaselineModelStatus
-    from chess_teacher.pipelines.neural_network.training_progress import TrainingProgress
-    from chess_teacher.pipelines.neural_network.training_scores import training_score_from_eval
+    from chess_teacher.pipelines.neural_network.data.models import (
+        BaselineModel,
+        BaselineModelStatus,
+    )
+    from chess_teacher.pipelines.neural_network.training.training_progress import TrainingProgress
+    from chess_teacher.pipelines.neural_network.training.training_scores import (
+        training_score_from_eval,
+    )
     from tests.pipelines.neural_network.test_training_progress import _metrics
 
     trained_at = datetime(2026, 10, 2, tzinfo=UTC)
@@ -141,7 +146,7 @@ def test_training_page_renders_scores_and_lineage(
         metrics=_metrics(disagree=0.2),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.training_progress.load_training_progress",
+        "chess_teacher.pipelines.neural_network.training.training_progress.load_training_progress",
         lambda _db, _user_id: TrainingProgress(
             baselines=(baseline,),
             personals=(),

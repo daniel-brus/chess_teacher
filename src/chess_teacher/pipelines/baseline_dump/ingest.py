@@ -5,8 +5,8 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import SampledGameRecord
 from chess_teacher.pipelines.baseline_dump.tables import DumpAccount, DumpRawGame
-from chess_teacher.pipelines.neural_network.lichess_dump_sample import SampledGameRecord
 from chess_teacher.platform.account import AccountPlatform
 from chess_teacher.utils.db.client import DatabaseClient
 

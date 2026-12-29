@@ -34,11 +34,11 @@ def _maybe_override_postgres_host() -> None:
 
 _maybe_override_postgres_host()
 
-from chess_teacher.pipelines.neural_network.offline_personal_head_ab import (  # noqa: E402
-    main,
-)
-from chess_teacher.pipelines.neural_network.tf_runtime import (  # noqa: E402
+from chess_teacher.pipelines.neural_network.model.tf_runtime import (  # noqa: E402
     ensure_tensorflow_logging,
+)
+from chess_teacher.pipelines.neural_network.offline.offline_personal_head_ab import (  # noqa: E402
+    main,
 )
 from chess_teacher.utils.logging import get_logger  # noqa: E402
 from chess_teacher.utils.process_utils import (  # noqa: E402

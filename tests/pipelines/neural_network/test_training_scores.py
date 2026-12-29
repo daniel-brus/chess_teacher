@@ -6,11 +6,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import PersonalModel
-from chess_teacher.pipelines.neural_network.scheme_steps import RecordCandidateStep
-from chess_teacher.pipelines.neural_network.training_scheme import ModelHandle
-from chess_teacher.pipelines.neural_network.training_scores import (
+from chess_teacher.pipelines.neural_network.data.models import PersonalModel
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.scheme_steps import RecordCandidateStep
+from chess_teacher.pipelines.neural_network.training.training_scheme import ModelHandle
+from chess_teacher.pipelines.neural_network.training.training_scores import (
     TrainingScore,
     training_score_from_eval,
 )
@@ -127,7 +127,7 @@ def test_record_candidate_saves_one_score_row(
 
     monkeypatch.setattr(TrainingScore, "save_to_db", save)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.mlflow_utils.MLflowTracker",
+        "chess_teacher.pipelines.neural_network.training.mlflow_utils.MLflowTracker",
         _Tracker,
     )
     model_path = tmp_path / "model.keras"
@@ -166,7 +166,7 @@ def test_record_candidate_skips_score_row_without_eval(
 
     monkeypatch.setattr(TrainingScore, "save_to_db", save)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.mlflow_utils.MLflowTracker",
+        "chess_teacher.pipelines.neural_network.training.mlflow_utils.MLflowTracker",
         _Tracker,
     )
     model_path = tmp_path / "model.keras"

@@ -12,7 +12,7 @@ from chess_teacher.pipelines.baseline_dump.ingest import (
     ensure_dump_account,
     lichess_record_from_sample,
 )
-from chess_teacher.pipelines.neural_network.lichess_dump_sample import sample_lichess_dump
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import sample_lichess_dump
 from chess_teacher.utils.chess_utils.rating_bands import convert_lichess_rating
 from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.files.file_utils import FileType

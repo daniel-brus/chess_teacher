@@ -8,17 +8,17 @@ import chess
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.board_tensor import BOARD_TENSOR_VERSION
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     TrainingDatum,
     TrainingDatumBuilder,
 )
-from chess_teacher.pipelines.neural_network.engine_batch import (
+from chess_teacher.pipelines.neural_network.model.board_tensor import BOARD_TENSOR_VERSION
+from chess_teacher.pipelines.neural_network.worker.engine_batch import (
     decode_batch,
     encode_batch,
     load_training_batch,
 )
-from chess_teacher.pipelines.neural_network.engine_contract import (
+from chess_teacher.pipelines.neural_network.worker.engine_contract import (
     SUPPORTED_CONTRACTS,
     choose_contract,
 )

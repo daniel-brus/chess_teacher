@@ -5,8 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.tf_worker import fit_model, score_model, score_weights
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.worker.tf_worker import (
+    fit_model,
+    score_model,
+    score_weights,
+)
 
 
 def test_fit_model_uses_hybrid_trainer_and_saves_metrics(monkeypatch: Any) -> None:
@@ -30,7 +34,7 @@ def test_fit_model_uses_hybrid_trainer_and_saves_metrics(monkeypatch: Any) -> No
             path.write_bytes(b"weights")
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.HybridBoardTrainer",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.HybridBoardTrainer",
         _Trainer,
     )
     result = fit_model(datums=["row"], weights_path=None)  # type: ignore[arg-type]
@@ -73,11 +77,11 @@ def test_score_model_loads_the_candidate_and_the_parent(monkeypatch: Any) -> Non
         return out
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.train.load_candidate_style_keras",
+        "chess_teacher.pipelines.neural_network.model.train.load_candidate_style_keras",
         load_candidate_style_keras,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.eval_metrics.score_models_on_datums",
+        "chess_teacher.pipelines.neural_network.training.eval_metrics.score_models_on_datums",
         score_models_on_datums,
     )
     scored = score_model(
@@ -118,11 +122,11 @@ def test_score_weights_loads_one_file(monkeypatch: Any) -> None:
         )
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.train.load_candidate_style_keras",
+        "chess_teacher.pipelines.neural_network.model.train.load_candidate_style_keras",
         load_candidate_style_keras,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.eval_metrics.evaluate_datums",
+        "chess_teacher.pipelines.neural_network.training.eval_metrics.evaluate_datums",
         evaluate_datums,
     )
     scored = score_weights(weights_path=Path("/tmp/baseline.keras"), datums=["val"])  # type: ignore[arg-type]

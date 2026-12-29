@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from chess_teacher.pipelines.ingestion.raw_games import RawGame
 from chess_teacher.pipelines.modes import PipelineMode
-from chess_teacher.pipelines.neural_network.models import GameSplitAssignment
-from chess_teacher.pipelines.neural_network.split_steps import AssignGameSplitsStep
+from chess_teacher.pipelines.neural_network.data.models import GameSplitAssignment
+from chess_teacher.pipelines.neural_network.data.split_steps import AssignGameSplitsStep
 from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.pipelines.preprocessing.pipeline_steps import (

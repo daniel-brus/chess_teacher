@@ -26,20 +26,23 @@ from __future__ import annotations
 import argparse
 import time
 
-from chess_teacher.pipelines.neural_network.eval_metrics import (
+from chess_teacher.pipelines.neural_network.data.splits import (
+    DEFAULT_SPLIT_SALT,
+    format_split_summary,
+)
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.model.train import BaselineTrainer
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
     evaluate_datums,
     evaluate_model_uri,
     format_eval_delta,
     format_eval_metrics,
 )
-from chess_teacher.pipelines.neural_network.offline_eval import (
+from chess_teacher.pipelines.neural_network.training.offline_eval import (
     load_registry_split,
     load_registry_val_datums,
     resolve_production_model_uri,
 )
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT, format_split_summary
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
-from chess_teacher.pipelines.neural_network.train import BaselineTrainer
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main

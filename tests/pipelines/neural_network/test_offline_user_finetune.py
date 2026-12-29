@@ -7,17 +7,17 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.offline_eval import (
+from chess_teacher.pipelines.neural_network.data.splits import SplitBucket
+from chess_teacher.pipelines.neural_network.offline.offline_user_finetune import (
+    MIN_USER_TRAIN_MOVES,
+    run_offline_user_finetune_eval,
+)
+from chess_teacher.pipelines.neural_network.training.offline_eval import (
     account_registry_extra_where,
     load_account_registry_bucket_datums,
     load_account_registry_split,
     load_balanced_account_registry_bucket_datums,
 )
-from chess_teacher.pipelines.neural_network.offline_user_finetune import (
-    MIN_USER_TRAIN_MOVES,
-    run_offline_user_finetune_eval,
-)
-from chess_teacher.pipelines.neural_network.splits import SplitBucket
 
 
 def test_account_registry_extra_where_requires_id() -> None:
@@ -37,7 +37,7 @@ def test_load_account_registry_bucket_forwards_extra_where() -> None:
     store.fetch_registry_bucket_batch.return_value = []
     db = MagicMock()
     with patch(
-        "chess_teacher.pipelines.neural_network.offline_eval.TrainingDataStore",
+        "chess_teacher.pipelines.neural_network.training.offline_eval.TrainingDataStore",
         return_value=store,
     ):
         load_account_registry_bucket_datums(
@@ -73,7 +73,7 @@ def test_load_balanced_account_registry_equal_per_account() -> None:
         return [MagicMock(account_id=account_id), MagicMock(account_id=account_id)]
 
     with patch(
-        "chess_teacher.pipelines.neural_network.offline_eval.load_account_registry_bucket_datums",
+        "chess_teacher.pipelines.neural_network.training.offline_eval.load_account_registry_bucket_datums",
         side_effect=_fake_load,
     ):
         out = load_balanced_account_registry_bucket_datums(
@@ -94,11 +94,11 @@ def test_load_account_registry_split_loads_train_and_val() -> None:
     fake.salt = "baseline-v1"
     with (
         patch(
-            "chess_teacher.pipelines.neural_network.offline_eval.load_account_registry_bucket_datums",
+            "chess_teacher.pipelines.neural_network.training.offline_eval.load_account_registry_bucket_datums",
             return_value=[],
         ) as load_bucket,
         patch(
-            "chess_teacher.pipelines.neural_network.offline_eval.game_split_result",
+            "chess_teacher.pipelines.neural_network.training.offline_eval.game_split_result",
             return_value=fake,
         ) as build,
     ):
@@ -119,15 +119,15 @@ def test_user_finetune_skips_below_min_train_moves(tmp_path: Path) -> None:
     tiny_split.counts = ()
     with (
         patch(
-            "chess_teacher.pipelines.neural_network.offline_user_finetune.get_db_client",
+            "chess_teacher.pipelines.neural_network.offline.offline_user_finetune.get_db_client",
             return_value=MagicMock(),
         ),
         patch(
-            "chess_teacher.pipelines.neural_network.offline_user_finetune.load_account_registry_split",
+            "chess_teacher.pipelines.neural_network.offline.offline_user_finetune.load_account_registry_split",
             return_value=tiny_split,
         ),
         patch(
-            "chess_teacher.pipelines.neural_network.offline_user_finetune.format_split_summary",
+            "chess_teacher.pipelines.neural_network.offline.offline_user_finetune.format_split_summary",
             return_value="summary",
         ),
     ):

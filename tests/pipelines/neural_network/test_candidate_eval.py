@@ -8,7 +8,7 @@ import chess
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_MOVE_FEAT_KEYS,
     CANDIDATE_MOVE_FEAT_VERSION,
     MAX_CANDIDATES,

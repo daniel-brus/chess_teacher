@@ -5,17 +5,17 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 
-from chess_teacher.pipelines.neural_network.model_tree import (
-    eval_metrics_are_hybrid_board,
-    format_model_tree_reset,
-    stamp_model_tree_started_at,
-    start_new_model_tree,
-)
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
     TrainingState,
+)
+from chess_teacher.pipelines.neural_network.training.model_tree import (
+    eval_metrics_are_hybrid_board,
+    format_model_tree_reset,
+    stamp_model_tree_started_at,
+    start_new_model_tree,
 )
 from scripts.ops.start_model_tree import main
 
@@ -132,7 +132,7 @@ def test_start_archives_non_hybrid_and_keeps_hybrid_rows(monkeypatch) -> None:
     monkeypatch.setattr(PersonalModel, "save_to_db", _save)
     monkeypatch.setattr(TrainingState, "save_to_db", _save)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.model_tree.reset_training_queues",
+        "chess_teacher.pipelines.neural_network.training.model_tree.reset_training_queues",
         lambda db, dry_run=False: 11,
     )
 
@@ -193,7 +193,7 @@ def test_dry_run_reports_without_writing(monkeypatch) -> None:
         return 4
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.model_tree.reset_training_queues",
+        "chess_teacher.pipelines.neural_network.training.model_tree.reset_training_queues",
         _queue,
     )
 
@@ -231,7 +231,7 @@ def test_start_archives_all_including_hybrid(monkeypatch) -> None:
         lambda db: TrainingState(scope="baseline"),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.model_tree.get_current_datetime",
+        "chess_teacher.pipelines.neural_network.training.model_tree.get_current_datetime",
         lambda: stamp_at,
     )
     monkeypatch.setattr(
@@ -250,7 +250,7 @@ def test_start_archives_all_including_hybrid(monkeypatch) -> None:
         lambda self, db, **kwargs: saved.append(self),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.model_tree.reset_training_queues",
+        "chess_teacher.pipelines.neural_network.training.model_tree.reset_training_queues",
         lambda db, dry_run=False: 3,
     )
 

@@ -15,18 +15,18 @@ from chess_teacher.bots.move_analysis import (
     empty_bot_move_analysis,
 )
 from chess_teacher.pipelines.fen_eval_cache.service import get_position_eval_service
-from chess_teacher.pipelines.neural_network.board_encoder import (
+from chess_teacher.pipelines.neural_network.model.board_encoder import (
     model_is_hybrid_board_compatible,
 )
-from chess_teacher.pipelines.neural_network.board_tensor import fen_to_board_tensor
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.board_tensor import fen_to_board_tensor
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_STOCKFISH_DEPTH,
     live_candidate_stockfish_nodes,
     live_candidate_tensors,
 )
-from chess_teacher.pipelines.neural_network.live_state import LiveStateEncoder
-from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
-from chess_teacher.pipelines.neural_network.train import load_candidate_style_from_uri
+from chess_teacher.pipelines.neural_network.model.live_state import LiveStateEncoder
+from chess_teacher.pipelines.neural_network.model.train import load_candidate_style_from_uri
+from chess_teacher.pipelines.neural_network.training.mlflow_utils import MLflowTracker
 from chess_teacher.utils.chess_utils import StockfishEngine
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import snapshot_host_pressure

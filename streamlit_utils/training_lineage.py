@@ -9,7 +9,10 @@ from io import BytesIO
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-from chess_teacher.pipelines.neural_network.training_progress import LineageLayout, LineageNode
+from chess_teacher.pipelines.neural_network.training.training_progress import (
+    LineageLayout,
+    LineageNode,
+)
 
 # Without a nuclear cutoff local DB can hold 100+ archived baselines.
 _DEFAULT_MAX_EVENTS = 36

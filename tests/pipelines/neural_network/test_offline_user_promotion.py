@@ -8,12 +8,12 @@ from unittest.mock import MagicMock, patch
 import chess
 import pytest
 
-from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
-from chess_teacher.pipelines.neural_network.candidate_eval import build_candidate_payload
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     TrainingBatch,
     TrainingDatumBuilder,
 )
+from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
+from chess_teacher.pipelines.neural_network.model.candidate_eval import build_candidate_payload
 from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.utils.chess_utils import Color
 from scripts.ops.offline_user_promotion import run_offline_user_promotion

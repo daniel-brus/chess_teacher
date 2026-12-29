@@ -12,7 +12,7 @@ from pathlib import Path
 
 from chess_teacher.bots.dump_baseline_score import score_dump_baseline
 from chess_teacher.pipelines.baseline_dump.job import run_dump_baseline_job
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
 

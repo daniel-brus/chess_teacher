@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.offline_serve_gate_ab import (
+from chess_teacher.pipelines.neural_network.offline.offline_serve_gate_ab import (
     _ARM_BOOST,
     _ARMS,
     evaluate_serve_gate,
@@ -110,7 +110,7 @@ def test_format_report_marks_gate() -> None:
 
 
 def test_run_requires_serve_parent_arm() -> None:
-    from chess_teacher.pipelines.neural_network.offline_serve_gate_ab import (
+    from chess_teacher.pipelines.neural_network.offline.offline_serve_gate_ab import (
         run_serve_gate_ab,
     )
 

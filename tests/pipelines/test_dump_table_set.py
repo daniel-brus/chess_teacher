@@ -7,8 +7,8 @@ from chess_teacher.pipelines.baseline_dump.ingest import (
     lichess_record_from_sample,
     raw_game_from_sample,
 )
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import SampledGameRecord
 from chess_teacher.pipelines.baseline_dump.tables import DumpAccount, DumpGame, DumpRawGame
-from chess_teacher.pipelines.neural_network.lichess_dump_sample import SampledGameRecord
 from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.platform.account import AccountPlatform
 
