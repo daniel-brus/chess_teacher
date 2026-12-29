@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from chess_teacher.pipelines.game_tables import GameTableSet
 from chess_teacher.pipelines.modes import PipelineMode
 from chess_teacher.pipelines.neural_network.split_steps import AssignGameSplitsStep
 from chess_teacher.pipelines.preprocessing.pipeline_steps import (
@@ -19,6 +20,7 @@ def run_preprocessing_pipeline(
     *,
     mode: PipelineMode = PipelineMode.INCREMENTAL,
     progress_window: ProgressWindow | None = None,
+    tables: GameTableSet | None = None,
 ) -> PipelineRunResult:
     """Build an account-scoped preprocessing pipeline and run it.
 
@@ -29,11 +31,11 @@ def run_preprocessing_pipeline(
         user_id=user_id,
         account_id=account.account_id,
         steps=[
-            RawGamesToGamesStep(mode=mode),
-            ExtractUserMovesStep(mode=mode),
-            EnrichCheapMoveCharacteristicsStep(mode=mode),
-            EnrichExpensiveMoveCharacteristicsStep(mode=mode),
-            AssignGameSplitsStep(),
+            RawGamesToGamesStep(mode=mode, tables=tables),
+            ExtractUserMovesStep(mode=mode, tables=tables),
+            EnrichCheapMoveCharacteristicsStep(mode=mode, tables=tables),
+            EnrichExpensiveMoveCharacteristicsStep(mode=mode, tables=tables),
+            AssignGameSplitsStep(tables=tables),
         ],
         progress_window=progress_window,
     )

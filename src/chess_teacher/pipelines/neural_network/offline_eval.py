@@ -51,13 +51,14 @@ def load_registry_bucket_datums(
     split_version: str = DEFAULT_SPLIT_SALT,
     limit: int | None = None,
     extra_where: str | None = None,
+    tables=None,
 ) -> list[TrainingDatum]:
     """Eligible moves for one registry bucket, lowest ``game_id`` first.
 
     ``limit`` is a complete-game move cap. ``None`` loads the whole bucket.
     """
     db = db_client or get_db_client()
-    return TrainingDataStore(db).fetch_registry_bucket_batch(
+    return TrainingDataStore(db, tables=tables).fetch_registry_bucket_batch(
         split_version=split_version,
         bucket=bucket.value,
         limit=limit,
@@ -73,6 +74,7 @@ def load_registry_val_datums(
     full: bool = False,
     extra_where: str | None = None,
     assign_if_missing: bool = True,
+    tables=None,
 ) -> list[TrainingDatum]:
     """Load registry val: all games, or a lowest-``game_id`` complete-game prefix.
 
@@ -90,6 +92,7 @@ def load_registry_val_datums(
         split_version=split_version,
         limit=limit,
         extra_where=extra_where,
+        tables=tables,
     )
 
 

@@ -282,7 +282,12 @@ class TableMetadata:
             object.__setattr__(self, "indexes", indexes or ())
 
     @staticmethod
-    def _load_from_yaml_by_key(key: str, path: str | Path) -> TableMetadata:
+    def _load_from_yaml_by_key(
+        key: str,
+        path: str | Path,
+        *,
+        visiting: frozenset[tuple[str, str]] | None = None,
+    ) -> TableMetadata:
         """Load a table metadata from YAML by key.
 
         Expects YAML structure with top-level keys:
@@ -311,8 +316,16 @@ class TableMetadata:
             if not isinstance(table_data, dict):
                 raise MetadataError(f"Table config for key '{key}' must be a mapping/object")
 
+            marker = (str(Path(path).resolve()), key)
+            stack = visiting or frozenset()
+            if marker in stack:
+                raise MetadataError(f"metadata copy cycle at key '{key}' in {path}")
             if "copy_from" in table_data:
-                result = TableMetadata._from_copy(table_data, source_path=Path(path))
+                result = TableMetadata._from_copy(
+                    table_data,
+                    source_path=Path(path),
+                    visiting=stack | {marker},
+                )
             else:
                 result = TableMetadata._from_dict_raw(table_data)
         except Exception as exc:
@@ -322,7 +335,12 @@ class TableMetadata:
         return result
 
     @staticmethod
-    def _from_copy(raw: dict[str, Any], *, source_path: Path) -> TableMetadata:
+    def _from_copy(
+        raw: dict[str, Any],
+        *,
+        source_path: Path,
+        visiting: frozenset[tuple[str, str]] | None = None,
+    ) -> TableMetadata:
         """Copy columns, key, and indexes from another YAML table, under a new name."""
         forbidden = [name for name in ("columns", "primary_key", "indexes") if name in raw]
         if forbidden:
@@ -339,7 +357,11 @@ class TableMetadata:
         schema_name = require_ident(raw.get("schema", ""), what="schema name").lower()
         table_name = require_ident(raw.get("table", ""), what="table name").lower()
         resolved = (source_path.parent / source_rel).resolve()
-        source = TableMetadata._load_from_yaml_by_key(source_key.strip(), resolved)
+        source = TableMetadata._load_from_yaml_by_key(
+            source_key.strip(),
+            resolved,
+            visiting=visiting,
+        )
         if source.schema_name == schema_name and source.table_name == table_name:
             raise MetadataError("A copied table must use a different schema or table name")
         comment = raw.get("comment")

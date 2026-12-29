@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from chess_teacher.pipelines.game_tables import GameTableSet
 from chess_teacher.pipelines.neural_network.split_registry import SplitRegistry
 from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
 from chess_teacher.utils.db.client import DatabaseClient
@@ -19,15 +20,21 @@ class AssignGameSplitsStep(PipelineStep):
     promotion. New games can lag until the next user-pipeline run (typically ≤1 day).
     """
 
-    def __init__(self, *, split_version: str = DEFAULT_SPLIT_SALT) -> None:
+    def __init__(
+        self,
+        *,
+        split_version: str = DEFAULT_SPLIT_SALT,
+        tables: GameTableSet | None = None,
+    ) -> None:
         super().__init__(name="AssignGameSplits", run_if_earlier_step_failed=True)
         self.split_version = split_version
+        self.tables = tables
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         account_id = context.account_id
         if not account_id:
             raise ValueError("AssignGameSplits requires context.account_id")
-        registry = SplitRegistry(db_client, split_version=self.split_version)
+        registry = SplitRegistry(db_client, split_version=self.split_version, tables=self.tables)
         result = registry.ensure_eligible_games_for_account(account_id)
         context.extras["split_assign"] = result
         logger.info(

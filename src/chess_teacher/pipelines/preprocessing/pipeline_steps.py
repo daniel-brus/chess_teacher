@@ -2,9 +2,8 @@ from __future__ import annotations
 
 import polars as pl
 
-from chess_teacher.pipelines.ingestion.raw_games import RawGame
+from chess_teacher.pipelines.game_tables import GameTableSet, live_game_tables
 from chess_teacher.pipelines.modes import PipelineMode, preprocessing_transform_config
-from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.pipelines.preprocessing.move_characteristics import (
     AttackPressureTransformation,
     CandidateEvaluationsTransformation,
@@ -22,7 +21,7 @@ from chess_teacher.pipelines.preprocessing.move_characteristics import (
     VerticalOpennessTransformation,
 )
 from chess_teacher.pipelines.preprocessing.move_extraction import ExtractUserMovesTransformation
-from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
+from chess_teacher.pipelines.preprocessing.moves import MoveCharacteristics
 from chess_teacher.pipelines.preprocessing.opening_tables import RawEcoCode
 from chess_teacher.pipelines.preprocessing.transformations import (
     ApplyChessComOpeningLookupTransformation,
@@ -34,7 +33,6 @@ from chess_teacher.pipelines.preprocessing.transformations import (
     ExtractPlayersAndResultTransformation,
     FilterGamesWithPGNTransformation,
 )
-from chess_teacher.platform.account import Account
 from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
 from chess_teacher.utils.exception_utils import PipelineError
 from chess_teacher.utils.general_utils import (
@@ -70,17 +68,23 @@ _CHEAP_ENRICH_GAME_ID_IN_CHUNK = 500
 class RawGamesToGamesStep(TransformStep):
     """Transform raw_games rows into enriched games rows for the current account."""
 
-    def __init__(self, *, mode: PipelineMode = PipelineMode.INCREMENTAL) -> None:
+    def __init__(
+        self,
+        *,
+        mode: PipelineMode = PipelineMode.INCREMENTAL,
+        tables: GameTableSet | None = None,
+    ) -> None:
+        tables = tables or live_game_tables()
         on, merge_strategy = preprocessing_transform_config(mode, incremental_on="game_id")
         super().__init__(
             name="RawGamesToGames",
-            source_data_class=RawGame,
-            target_data_class=Game,
+            source_data_class=tables.raw_games,
+            target_data_class=tables.games,
             on=on,
             transformations=[
                 ExpandRawResponseTransformation(),
                 JoinWithTableTransformation(
-                    with_data_class=Account,
+                    with_data_class=tables.accounts,
                     columns=["account_id", "username", "platform"],
                 ),
                 FilterGamesWithPGNTransformation(),
@@ -107,17 +111,23 @@ class RawGamesToGamesStep(TransformStep):
 class ExtractUserMovesStep(TransformStep):
     """Extract user moves from games into games.moves for the current account."""
 
-    def __init__(self, *, mode: PipelineMode = PipelineMode.INCREMENTAL) -> None:
+    def __init__(
+        self,
+        *,
+        mode: PipelineMode = PipelineMode.INCREMENTAL,
+        tables: GameTableSet | None = None,
+    ) -> None:
+        tables = tables or live_game_tables()
         on, merge_strategy = preprocessing_transform_config(mode, incremental_on="game_id")
         super().__init__(
             name="ExtractUserMoves",
-            source_data_class=Game,
-            target_data_class=Move,
+            source_data_class=tables.games,
+            target_data_class=tables.moves,
             on=on,
             source_columns=["game_id", "account_id", "cleaned_pgn", "color", "variant"],
             transformations=[
                 ExtractUserMovesTransformation(),
-                CreateHashedIdTransformation(data_class=Move),
+                CreateHashedIdTransformation(data_class=tables.moves),
             ],
             loading_strategy=LoadingStrategy.MERGE,
             merge_strategy=merge_strategy,
@@ -167,12 +177,18 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
         "opponent_move_was_capture",
     )
 
-    def __init__(self, *, mode: PipelineMode = PipelineMode.INCREMENTAL) -> None:
+    def __init__(
+        self,
+        *,
+        mode: PipelineMode = PipelineMode.INCREMENTAL,
+        tables: GameTableSet | None = None,
+    ) -> None:
+        self.tables = tables or live_game_tables()
         on, merge_strategy = preprocessing_transform_config(mode, incremental_on="move_id")
         super().__init__(
             name="EnrichCheapMoveCharacteristics",
-            source_data_class=Move,
-            target_data_class=MoveCharacteristics,
+            source_data_class=self.tables.moves,
+            target_data_class=self.tables.characteristics,
             on=on,
             source_columns=list(self._SOURCE_COLUMNS),
             transformations=[
@@ -204,8 +220,8 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
         """Skip anti-join when counts match; else game-scope or account fallback."""
         empty = pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
         if self.on is not None and after_key is None and context.account_id is not None:
-            moves_meta = Move.get_metadata()
-            mc_meta = MoveCharacteristics.get_metadata()
+            moves_meta = self.tables.moves.get_metadata()
+            mc_meta = self.tables.characteristics.get_metadata()
             if db_client.table_exists(moves_meta) and db_client.table_exists(mc_meta):
                 scope = generate_ident_is_literal("account_id", context.account_id)
                 n_moves = db_client.get_row_count(moves_meta, where=scope)
@@ -248,8 +264,8 @@ class EnrichCheapMoveCharacteristicsStep(TransformStep):
             return pl.DataFrame({column: [] for column in self._SOURCE_COLUMNS})
 
         context.progress_update(f"Reading records from {source} (game-scoped)...")
-        moves_sql = Move.get_metadata().qualified_name_sql()
-        mc_sql = MoveCharacteristics.get_metadata().qualified_name_sql()
+        moves_sql = self.tables.moves.get_metadata().qualified_name_sql()
+        mc_sql = self.tables.characteristics.get_metadata().qualified_name_sql()
         select_cols = ", ".join(f"m.{quote_ident(col)}" for col in self._SOURCE_COLUMNS)
 
         # Chunk large IN lists; keyset pagination still uses move_id.
@@ -315,13 +331,19 @@ class EnrichExpensiveMoveCharacteristicsStep(TransformStep):
         "ply",
     )
 
-    def __init__(self, *, mode: PipelineMode = PipelineMode.INCREMENTAL) -> None:
+    def __init__(
+        self,
+        *,
+        mode: PipelineMode = PipelineMode.INCREMENTAL,
+        tables: GameTableSet | None = None,
+    ) -> None:
         self._mode = mode
+        self.tables = tables or live_game_tables()
         # Always upsert: rows already exist from the cheap step; never full_sync.
         super().__init__(
             name="EnrichExpensiveMoveCharacteristics",
-            source_data_class=Move,
-            target_data_class=MoveCharacteristics,
+            source_data_class=self.tables.moves,
+            target_data_class=self.tables.characteristics,
             on=None,
             source_column="move_id",
             source_columns=list(self._LOAD_COLUMNS),
@@ -342,8 +364,8 @@ class EnrichExpensiveMoveCharacteristicsStep(TransformStep):
         after_key: str | None = None,
     ) -> pl.DataFrame:
         """Load moves joined to incomplete (or all) move_characteristics rows."""
-        moves_meta = Move.get_metadata()
-        mc_meta = MoveCharacteristics.get_metadata()
+        moves_meta = self.tables.moves.get_metadata()
+        mc_meta = self.tables.characteristics.get_metadata()
         moves_sql = moves_meta.qualified_name_sql()
         mc_sql = mc_meta.qualified_name_sql()
         empty = pl.DataFrame({column: [] for column in self._LOAD_COLUMNS})

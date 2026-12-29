@@ -8,6 +8,7 @@ from pathlib import Path
 import requests
 
 from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, write_dump_sample
+from chess_teacher.pipelines.baseline_dump.tables import DumpAccount, dump_game_tables
 from chess_teacher.pipelines.baseline_dump.training import DumpBaselineTraining
 from chess_teacher.pipelines.neural_network.lichess_dump_sample import sample_lichess_dump
 from chess_teacher.pipelines.neural_network.main import run_training_scheme_pipeline
@@ -17,10 +18,9 @@ from chess_teacher.pipelines.neural_network.rating_bands import (
     convert_lichess_rating,
 )
 from chess_teacher.pipelines.preprocessing.main import run_preprocessing_pipeline
-from chess_teacher.platform.account import Account, AccountPlatform
+from chess_teacher.platform.account import AccountPlatform
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
-from chess_teacher.utils.table_set import using_dump_tables
 
 logger = get_logger()
 
@@ -117,27 +117,28 @@ def run_dump_baseline_job(
         )
         if not preprocess and not train:
             continue
-        with using_dump_tables():
-            account = Account.from_username_and_platform(
-                bucket_username(chain_speed, chain_bucket),
-                AccountPlatform.LICHESS,
+        tables = dump_game_tables()
+        account = DumpAccount.from_username_and_platform(
+            bucket_username(chain_speed, chain_bucket),
+            AccountPlatform.LICHESS,
+        )
+        if preprocess:
+            run_preprocessing_pipeline(
+                f"dump:{chain_speed}:{chain_bucket}",
+                account,
+                tables=tables,
             )
-            if preprocess:
-                run_preprocessing_pipeline(
-                    f"dump:{chain_speed}:{chain_bucket}",
-                    account,
-                )
-            if train:
-                scheme = DumpBaselineTraining(
-                    speed=chain_speed,
-                    bucket=chain_bucket,
-                    account_id=account.account_id,
-                    artifact_dir=output_dir / chain_speed / chain_bucket,
-                )
-                rounds = train_until_dump_queue_empty(scheme, max_rounds=max_rounds)
-                logger.info(
-                    "Dump training speed=%s bucket=%s rounds=%s",
-                    chain_speed,
-                    chain_bucket,
-                    rounds,
-                )
+        if train:
+            scheme = DumpBaselineTraining(
+                speed=chain_speed,
+                bucket=chain_bucket,
+                account_id=account.account_id,
+                artifact_dir=output_dir / chain_speed / chain_bucket,
+            )
+            rounds = train_until_dump_queue_empty(scheme, max_rounds=max_rounds)
+            logger.info(
+                "Dump training speed=%s bucket=%s rounds=%s",
+                chain_speed,
+                chain_bucket,
+                rounds,
+            )

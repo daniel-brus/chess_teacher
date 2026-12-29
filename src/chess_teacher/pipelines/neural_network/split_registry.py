@@ -12,6 +12,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
+from chess_teacher.pipelines.game_tables import GameTableSet, live_game_tables
 from chess_teacher.pipelines.neural_network.create_training_set import TrainingDatum
 from chess_teacher.pipelines.neural_network.models import (
     ATTEMPT_COLUMN_PERSONAL,
@@ -28,8 +29,6 @@ from chess_teacher.pipelines.neural_network.splits import (
     game_split_bucket,
     split_datums_by_game,
 )
-from chess_teacher.pipelines.preprocessing.games import Game
-from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 from chess_teacher.utils.general_utils import (
     generate_ident_is_literal,
@@ -41,11 +40,13 @@ from chess_teacher.utils.logging import get_logger
 
 logger = get_logger()
 
+
 # Same eligibility as TrainingDataStore (moves with SF candidate evals + end_time).
-def _eligible_games_sql() -> str:
-    moves = Move.get_metadata().qualified_name_sql()
-    games = Game.get_metadata().qualified_name_sql()
-    chars = MoveCharacteristics.get_metadata().qualified_name_sql()
+def _eligible_games_sql(tables: GameTableSet | None = None) -> str:
+    tables = tables or live_game_tables()
+    moves = tables.moves.get_metadata().qualified_name_sql()
+    games = tables.games.get_metadata().qualified_name_sql()
+    chars = tables.characteristics.get_metadata().qualified_name_sql()
     return f"""
             FROM {moves} m
             INNER JOIN {games} g ON g.game_id = m.game_id
@@ -53,6 +54,7 @@ def _eligible_games_sql() -> str:
             WHERE g.end_time IS NOT NULL
               AND mc.candidate_evaluations IS NOT NULL
 """
+
 
 _MOVES_QUERY_SESSION_SETTINGS = {"max_parallel_workers_per_gather": "0"}
 
@@ -71,14 +73,18 @@ class SplitRegistry:
 
     db_client: DatabaseClient
     split_version: str = DEFAULT_SPLIT_SALT
+    tables: GameTableSet | None = None
+
+    def _tables(self) -> GameTableSet:
+        return self.tables or live_game_tables()
 
     def ensure_table(self) -> None:
-        self.db_client.ensure_metadata(GameSplitAssignment.get_metadata())
+        self.db_client.ensure_metadata(self._tables().splits.get_metadata())
 
     def bucket_for_game(self, game_id: str, *, assign_if_missing: bool = True) -> SplitBucket:
         """Return bucket for ``game_id``; optionally persist a new assignment."""
         self.ensure_table()
-        rows = GameSplitAssignment.fetch_all_from_db(
+        rows = self._tables().splits.fetch_all_from_db(
             self.db_client,
             where=self._where_game(game_id),
             limit=1,
@@ -88,7 +94,7 @@ class SplitRegistry:
         if not assign_if_missing:
             return game_split_bucket(game_id, salt=self.split_version)
         self.ensure_games([game_id])
-        rows = GameSplitAssignment.fetch_all_from_db(
+        rows = self._tables().splits.fetch_all_from_db(
             self.db_client,
             where=self._where_game(game_id),
             limit=1,
@@ -111,7 +117,7 @@ class SplitRegistry:
                 continue
             bucket = game_split_bucket(game_id, salt=self.split_version)
             pending.append(
-                GameSplitAssignment(
+                self._tables().splits(
                     split_version=self.split_version,
                     game_id=game_id,
                     bucket=bucket.value,
@@ -122,7 +128,7 @@ class SplitRegistry:
             )
         if not pending:
             return 0
-        metadata = GameSplitAssignment.get_metadata()
+        metadata = self._tables().splits.get_metadata()
         records = [row._to_db_record() for row in pending]
         result = self.db_client.insert(records, metadata, on_conflict="nothing")
         logger.info(
@@ -145,7 +151,7 @@ class SplitRegistry:
             f"{generate_ident_is_literal('split_version', self.split_version)} "
             f'AND "game_id" IN ({game_id_list})'
         )
-        rows = GameSplitAssignment.fetch_all_from_db(self.db_client, where=where)
+        rows = self._tables().splits.fetch_all_from_db(self.db_client, where=where)
         return {row.game_id: SplitBucket(row.bucket) for row in rows}
 
     def split_datums(
@@ -200,9 +206,9 @@ class SplitRegistry:
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
         self.ensure_table()
         self.db_client.ensure_tables(
-            Move.get_metadata(),
-            Game.get_metadata(),
-            MoveCharacteristics.get_metadata(),
+            self._tables().moves.get_metadata(),
+            self._tables().games.get_metadata(),
+            self._tables().characteristics.get_metadata(),
         )
         if account_id is not None:
             return self._backfill_eligible_games_for_account(
@@ -309,7 +315,7 @@ class SplitRegistry:
             f"{generate_ident_is_literal('split_version', self.split_version)} "
             f"AND {generate_ident_is_literal('bucket', bucket.value)}"
         )
-        rows = GameSplitAssignment.fetch_all_from_db(
+        rows = self._tables().splits.fetch_all_from_db(
             self.db_client,
             where=where,
             order_by='"game_id" ASC',
@@ -334,7 +340,7 @@ class SplitRegistry:
         flag = require_processed_flag(flag_column)
         self.ensure_table()
         when = processed_at or get_current_datetime()
-        metadata = GameSplitAssignment.get_metadata()
+        metadata = self._tables().splits.get_metadata()
         updated = 0
         batch_size = 500
         for offset in range(0, len(unique), batch_size):
@@ -377,7 +383,7 @@ class SplitRegistry:
         flag = require_processed_flag(flag_column)
         attempt = attempt_column_for_flag(flag)
         self.ensure_table()
-        metadata = GameSplitAssignment.get_metadata()
+        metadata = self._tables().splits.get_metadata()
         updated = 0
         batch_size = 500
         for offset in range(0, len(unique), batch_size):
@@ -416,11 +422,11 @@ class SplitRegistry:
         ids_sql = ", ".join(quote_literal(aid) for aid in unique)
         where = (
             f"{generate_ident_is_literal('split_version', self.split_version)} "
-            f'AND "game_id" IN (SELECT "game_id" FROM {Game.get_metadata().qualified_name_sql()} '
+            f'AND "game_id" IN (SELECT "game_id" FROM {self._tables().games.get_metadata().qualified_name_sql()} '
             f'WHERE "account_id" IN ({ids_sql}))'
         )
         updated = self.db_client.update_where(
-            GameSplitAssignment.get_metadata(),
+            self._tables().splits.get_metadata(),
             {
                 PROCESSED_FLAG_PERSONAL: None,
                 ATTEMPT_COLUMN_PERSONAL: 0,
@@ -444,7 +450,7 @@ class SplitRegistry:
         """NULL the processed flag (fresh experiment / personal reset)."""
         flag = require_processed_flag(flag_column)
         self.ensure_table()
-        metadata = GameSplitAssignment.get_metadata()
+        metadata = self._tables().splits.get_metadata()
         where = generate_ident_is_literal("split_version", self.split_version)
         unique: list[str] = []
         if game_ids is not None:
@@ -470,7 +476,7 @@ class SplitRegistry:
         unchanged. Returns the number of rows that would be or were reset.
         """
         self.ensure_table()
-        metadata = GameSplitAssignment.get_metadata()
+        metadata = self._tables().splits.get_metadata()
         where = (
             f"{generate_ident_is_literal('split_version', self.split_version)} "
             f"AND {generate_ident_is_literal('bucket', SplitBucket.TRAIN.value)} "
@@ -512,7 +518,7 @@ class SplitRegistry:
         version_lit = quote_literal(self.split_version)
         return f"""NOT EXISTS (
             SELECT 1
-            FROM {GameSplitAssignment.get_metadata().qualified_name_sql()} gs
+            FROM {self._tables().splits.get_metadata().qualified_name_sql()} gs
             WHERE gs.split_version = {version_lit}
               AND gs.game_id = {game_id_column}
               AND gs.bucket IN ('val', 'test')
@@ -525,7 +531,7 @@ class SplitRegistry:
         )
 
     def _eligible_from_sql(self, *, account_id: str | None = None) -> tuple[str, dict[str, object]]:
-        sql = _eligible_games_sql()
+        sql = _eligible_games_sql(self._tables())
         params: dict[str, object] = {}
         if account_id is not None:
             sql += " AND g.account_id = :account_id"

@@ -1,24 +1,19 @@
-"""Dump table switching and raw-game shaping."""
+"""Dump row classes reuse the live definitions and only change metadata."""
 
 from __future__ import annotations
 
 from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, raw_game_from_sample
+from chess_teacher.pipelines.baseline_dump.tables import DumpAccount, DumpGame, DumpRawGame
 from chess_teacher.pipelines.neural_network.lichess_dump_sample import SampledGameRecord
 from chess_teacher.pipelines.preprocessing.games import Game
-from chess_teacher.platform.account import Account, AccountPlatform
-from chess_teacher.utils.table_set import dump_tables_active, using_dump_tables
+from chess_teacher.platform.account import AccountPlatform
 
 
-def test_live_tables_are_the_default() -> None:
-    assert dump_tables_active() is False
+def test_live_game_metadata_stays_on_the_live_table() -> None:
     assert Game.get_metadata().schema_name == "games"
-
-
-def test_dump_tables_switch_and_restore() -> None:
-    with using_dump_tables():
-        assert Game.get_metadata().schema_name == "baseline_dump"
-        assert Account.get_metadata().schema_name == "baseline_dump"
-    assert Game.get_metadata().schema_name == "games"
+    assert DumpGame.get_metadata().schema_name == "baseline_dump"
+    assert issubclass(DumpGame, Game)
+    assert DumpGame.get_metadata().column_names() == Game.get_metadata().column_names()
 
 
 def test_sampled_game_becomes_a_lichess_raw_row() -> None:
@@ -40,11 +35,12 @@ def test_sampled_game_becomes_a_lichess_raw_row() -> None:
         initial_seconds=180,
         increment_seconds=0,
     )
-    account = Account.from_username_and_platform(
+    account = DumpAccount.from_username_and_platform(
         bucket_username("blitz", "1000_1300"),
         AccountPlatform.LICHESS,
     )
     raw = raw_game_from_sample(record, account)
+    assert isinstance(raw, DumpRawGame)
     assert raw.account_id == account.account_id
     assert '"pgn"' in raw.raw_response
     assert '"initial": 180' in raw.raw_response

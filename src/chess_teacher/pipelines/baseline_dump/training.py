@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from chess_teacher.pipelines.baseline_dump.tables import dump_game_tables
 from chess_teacher.pipelines.neural_network.create_training_set import (
     TrainingDataStore,
     TrainingDatum,
@@ -57,7 +58,7 @@ class DumpBaselineTraining:
         del db_client
 
     def count_pending(self, db_client: DatabaseClient) -> int:
-        return TrainingDataStore(db_client).count_unprocessed_train(
+        return TrainingDataStore(db_client, tables=dump_game_tables()).count_unprocessed_train(
             split_version=self.split_version,
             flag_column=PROCESSED_FLAG_BASELINE,
             extra_where=self._where(),
@@ -77,7 +78,9 @@ class DumpBaselineTraining:
         )
 
     def load_train_batch(self, db_client: DatabaseClient) -> tuple[list[TrainingDatum], list[str]]:
-        return TrainingDataStore(db_client).fetch_unprocessed_train_batch(
+        return TrainingDataStore(
+            db_client, tables=dump_game_tables()
+        ).fetch_unprocessed_train_batch(
             split_version=self.split_version,
             flag_column=PROCESSED_FLAG_BASELINE,
             extra_where=self._where(),
@@ -90,6 +93,7 @@ class DumpBaselineTraining:
             split_version=self.split_version,
             limit=MAX_MOVES_PER_REGISTRY_VAL_EVAL,
             extra_where=self._where(),
+            tables=dump_game_tables(),
         )
 
     def fit(
@@ -154,13 +158,21 @@ class DumpBaselineTraining:
         )
 
     def mark_trained(self, db_client: DatabaseClient, game_ids: list[str]) -> None:
-        SplitRegistry(db_client, split_version=self.split_version).mark_processed(
+        SplitRegistry(
+            db_client,
+            split_version=self.split_version,
+            tables=dump_game_tables(),
+        ).mark_processed(
             game_ids,
             flag_column=PROCESSED_FLAG_BASELINE,
         )
 
     def note_rejected(self, db_client: DatabaseClient, game_ids: list[str]) -> None:
-        SplitRegistry(db_client, split_version=self.split_version).note_attempt(
+        SplitRegistry(
+            db_client,
+            split_version=self.split_version,
+            tables=dump_game_tables(),
+        ).note_attempt(
             game_ids,
             flag_column=PROCESSED_FLAG_BASELINE,
         )

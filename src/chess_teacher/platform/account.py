@@ -80,7 +80,7 @@ class Account(TableDataClass):
     latest_ingestion: datetime | None = None
 
     @classmethod
-    def from_username_and_platform(cls, username: str, platform: AccountPlatform) -> Account:
+    def from_username_and_platform(cls, username: str, platform: AccountPlatform) -> Self:
         username = normalize_platform_username(username, platform)
         return cls(
             account_id=cls.generate_id({"username": username, "platform": platform}),
@@ -115,12 +115,6 @@ class Account(TableDataClass):
     @classmethod
     def get_key(cls) -> str:
         return "accounts"
-
-    @classmethod
-    def get_metadata(cls):
-        from chess_teacher.utils.table_set import metadata_for
-
-        return metadata_for(cls)
 
     @classmethod
     def get_yaml_path(cls) -> Path:

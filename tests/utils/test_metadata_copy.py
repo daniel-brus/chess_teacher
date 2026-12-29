@@ -25,6 +25,37 @@ def test_dump_games_copy_live_columns_into_baseline_dump_schema() -> None:
     assert copied.qualified_name_sql() != live.qualified_name_sql()
 
 
+def test_metadata_copy_cycle_is_rejected(tmp_path: Path) -> None:
+    first = tmp_path / "first.yml"
+    second = tmp_path / "second.yml"
+    first.write_text(
+        """
+tables:
+  games:
+    schema: one
+    table: games
+    copy_from:
+      path: second.yml
+      key: games
+""",
+        encoding="utf-8",
+    )
+    second.write_text(
+        """
+tables:
+  games:
+    schema: two
+    table: games
+    copy_from:
+      path: first.yml
+      key: games
+""",
+        encoding="utf-8",
+    )
+    with pytest.raises(MetadataError, match="cycle"):
+        TableMetadata(key="games", yaml_path=first)
+
+
 def test_copied_table_cannot_redefine_columns(tmp_path: Path) -> None:
     source = tmp_path / "source.yml"
     source.write_text(
