@@ -5,13 +5,16 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import polars as pl
 import requests
 
-from chess_teacher.pipelines.baseline_dump.ingest import write_dump_sample
+from chess_teacher.pipelines.baseline_dump.ingest import ensure_dump_account, raw_game_from_sample
+from chess_teacher.pipelines.baseline_dump.tables import DumpRawGame
 from chess_teacher.pipelines.neural_network.lichess_dump_sample import sample_lichess_dump
 from chess_teacher.pipelines.neural_network.rating_bands import convert_lichess_rating
-from chess_teacher.utils.db.client import DatabaseClient
+from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext, PipelineStep
+from chess_teacher.utils.pipeline_utils.pipeline_steps import LoadingStrategy, LoadToDatabaseStep
 
 DUMP_PATH_EXTRA = "dump_path"
 DUMP_ACCOUNT_EXTRA = "dump_account"
@@ -55,16 +58,21 @@ class DownloadLichessDumpStep(PipelineStep):
         self.logger.info("[%s] Dump ready path=%s", self.name, path)
 
 
-class WriteDumpRawGamesStep(PipelineStep):
-    """Sample one speed and bucket, then write the dump account and raw games."""
+class WriteDumpRawGamesStep(LoadToDatabaseStep):
+    """Sample one speed and bucket, then load the dump raw-games table."""
 
     def __init__(self, *, speed: str, bucket: str, seed: int = 0) -> None:
-        super().__init__(name="WriteDumpRawGames")
+        super().__init__(
+            name="WriteDumpRawGames",
+            data_class=DumpRawGame,
+            loading_strategy=LoadingStrategy.MERGE,
+            merge_strategy=MergeStrategy.upsert(),
+        )
         self.speed = speed
         self.bucket = bucket
         self.seed = seed
 
-    def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
+    def _load_records(self, db_client: DatabaseClient, context: PipelineContext) -> pl.DataFrame:
         dump_path = context.extras.get(DUMP_PATH_EXTRA)
         if not isinstance(dump_path, Path):
             raise ValueError("WriteDumpRawGames requires a downloaded dump path")
@@ -85,17 +93,14 @@ class WriteDumpRawGamesStep(PipelineStep):
                 self.speed,
                 self.bucket,
             )
-            return
-        account = write_dump_sample(
-            db_client,
-            sample.records,
-            speed=self.speed,
-            bucket=self.bucket,
-        )
+            return pl.DataFrame()
+        account = ensure_dump_account(db_client, speed=self.speed, bucket=self.bucket)
         context.extras[DUMP_ACCOUNT_EXTRA] = account
+        rows = [raw_game_from_sample(record, account)._to_db_record() for record in sample.records]
         self.logger.info(
-            "[%s] Wrote games=%s account=%s",
+            "[%s] Sampled games=%s account=%s",
             self.name,
-            len(sample.records),
+            len(rows),
             account.account_id,
         )
+        return pl.DataFrame(rows)

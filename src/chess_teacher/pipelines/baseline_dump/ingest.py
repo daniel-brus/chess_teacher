@@ -61,20 +61,3 @@ def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> Dum
         source_file="lichess-dump",
         ingested_at=_DUMP_INGESTED_AT,
     )
-
-
-def write_dump_sample(
-    db_client: DatabaseClient,
-    records: tuple[SampledGameRecord, ...],
-    *,
-    speed: str,
-    bucket: str,
-) -> DumpAccount:
-    """Create the dump account and raw games in the dump schema."""
-    if not records:
-        raise ValueError(f"no sampled games for {speed} {bucket}")
-    account = ensure_dump_account(db_client, speed=speed, bucket=bucket)
-    db_client.ensure_metadata(DumpRawGame.get_metadata())
-    for record in records:
-        raw_game_from_sample(record, account).save_to_db(db_client)
-    return account
