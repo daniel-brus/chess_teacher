@@ -63,6 +63,7 @@ class ProcessNeuralBot(ChessBot):
 
             self._client = EngineWorkerClient()
             self._process = None
+            self._client.health()
             loaded = self._client.load_model({
                 "model_url": _https_model_url(model_uri),
                 "version": version,

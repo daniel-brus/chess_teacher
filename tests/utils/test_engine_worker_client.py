@@ -35,6 +35,21 @@ def test_job_poll_uses_the_longer_poll_timeout() -> None:
     assert seen == [HEALTH_TIMEOUT_S, POLL_TIMEOUT_S]
 
 
+def test_health_logs_the_laptop_build(caplog: pytest.LogCaptureFixture) -> None:
+    client = EngineWorkerClient("http://laptop.example", "secret")
+
+    def capture(method: str, path: str, **kwargs: Any) -> dict[str, object]:
+        del method, kwargs
+        assert path == "/health"
+        return {"build_id": "0.19.9", "direct_inputs": True}
+
+    client._request = capture  # type: ignore[method-assign]
+    with caplog.at_level("INFO"):
+        body = client.health()
+    assert body["build_id"] == "0.19.9"
+    assert "Engine worker health build_id=0.19.9 direct_inputs=True" in caplog.text
+
+
 def test_wait_retries_a_transient_poll_timeout() -> None:
     client = EngineWorkerClient(
         "http://laptop.example",

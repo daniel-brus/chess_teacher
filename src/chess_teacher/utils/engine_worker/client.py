@@ -88,6 +88,12 @@ class EngineWorkerClient:
         body = self._request("GET", "/health", timeout=HEALTH_TIMEOUT_S)
         if not isinstance(body, dict):
             raise EngineWorkerRejectedError("health returned an invalid body")
+        logger.info(
+            "Engine worker health build_id=%s direct_inputs=%s local_build_id=%s",
+            body.get("build_id") or "unknown",
+            bool(body.get("direct_inputs")),
+            build_id(),
+        )
         return body
 
     def assert_same_build(self) -> None:
