@@ -13,10 +13,7 @@ from chess_teacher.bots.dump_baseline_score import (
     parse_dump_subject,
 )
 from chess_teacher.pipelines.baseline_dump.pipeline import build_dump_ingestion_pipeline
-from chess_teacher.pipelines.baseline_dump.pipeline_steps import (
-    WriteDumpRawGamesStep,
-    download_month_dump,
-)
+from chess_teacher.pipelines.baseline_dump.pipeline_steps import download_month_dump
 from chess_teacher.pipelines.baseline_dump.tables import (
     DumpAccount,
     DumpGame,
@@ -29,11 +26,11 @@ from chess_teacher.pipelines.baseline_dump.training import (
     DUMP_MAX_MOVES_PER_BATCH,
     DumpBaselineTraining,
 )
+from chess_teacher.pipelines.ingestion.pipeline_steps import LoadIngestedFilesToDB
 from chess_teacher.pipelines.neural_network.pipeline_steps import MAX_MOVES_PER_BASELINE_BATCH
 from chess_teacher.pipelines.neural_network.rating_bands import bucket_arena_rating
 from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.pipelines.preprocessing.pipeline_steps import RawGamesToGamesStep
-from chess_teacher.utils.pipeline_utils.pipeline_steps import LoadToDatabaseStep
 from chess_teacher.utils.pipeline_utils.transformations import JoinWithTableTransformation
 
 
@@ -55,6 +52,10 @@ def test_dump_ingestion_pipeline_downloads_then_writes_raw_games(
         "chess_teacher.utils.pipeline_utils.pipeline_base.get_db_client",
         lambda: MagicMock(),
     )
+    monkeypatch.setattr(
+        "chess_teacher.utils.pipeline_utils.transformations.get_db_client",
+        lambda: MagicMock(),
+    )
     pipeline = build_dump_ingestion_pipeline(
         month="2026-11",
         download_dir=tmp_path,
@@ -63,13 +64,13 @@ def test_dump_ingestion_pipeline_downloads_then_writes_raw_games(
     )
     assert [step.name for step in pipeline.steps] == [
         "DownloadLichessDump",
-        "WriteDumpRawGames",
+        "WriteDumpIngestFiles",
+        "LoadIngestedFilesToDB",
     ]
-    write = pipeline.steps[1]
-    assert isinstance(write, WriteDumpRawGamesStep)
-    assert isinstance(write, LoadToDatabaseStep)
-    assert write.table_metadata.schema_name == "baseline_dump"
-    assert write.table_metadata.table_name == "raw_games"
+    load = pipeline.steps[2]
+    assert isinstance(load, LoadIngestedFilesToDB)
+    assert load.table_metadata.schema_name == "baseline_dump"
+    assert load.table_metadata.table_name == "raw_games"
 
 
 def test_dump_preprocess_step_reads_the_dump_tables(monkeypatch: pytest.MonkeyPatch) -> None:

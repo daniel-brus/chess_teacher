@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, raw_game_from_sample
+from chess_teacher.pipelines.baseline_dump.ingest import (
+    bucket_username,
+    lichess_record_from_sample,
+    raw_game_from_sample,
+)
 from chess_teacher.pipelines.baseline_dump.tables import DumpAccount, DumpGame, DumpRawGame
 from chess_teacher.pipelines.neural_network.lichess_dump_sample import SampledGameRecord
 from chess_teacher.pipelines.preprocessing.games import Game
@@ -40,7 +44,9 @@ def test_sampled_game_becomes_a_lichess_raw_row() -> None:
         AccountPlatform.LICHESS,
     )
     raw = raw_game_from_sample(record, account)
+    payload = lichess_record_from_sample(record)
     assert isinstance(raw, DumpRawGame)
     assert raw.account_id == account.account_id
+    assert payload["id"] == "abcd1234"
     assert '"pgn"' in raw.raw_response
     assert '"initial": 180' in raw.raw_response

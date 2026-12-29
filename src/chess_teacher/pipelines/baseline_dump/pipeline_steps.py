@@ -1,20 +1,26 @@
-"""Dump ingestion steps: download the monthly file, then write raw games."""
+"""Dump ingestion steps: download the monthly file, then stage sampled games."""
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+from uuid import uuid4
 
-import polars as pl
 import requests
 
-from chess_teacher.pipelines.baseline_dump.ingest import ensure_dump_account, raw_game_from_sample
-from chess_teacher.pipelines.baseline_dump.tables import DumpRawGame
+from chess_teacher.pipelines.baseline_dump.ingest import (
+    ensure_dump_account,
+    lichess_record_from_sample,
+)
 from chess_teacher.pipelines.neural_network.lichess_dump_sample import sample_lichess_dump
 from chess_teacher.pipelines.neural_network.rating_bands import convert_lichess_rating
-from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
+from chess_teacher.utils.db.client import DatabaseClient
+from chess_teacher.utils.files.file_utils import FileType
+from chess_teacher.utils.files.file_writer import FileWriterFactory
+from chess_teacher.utils.general_utils import build_daily_key
+from chess_teacher.utils.object_storage.base import ObjectStorage
+from chess_teacher.utils.object_storage.factory import get_raw_storage
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext, PipelineStep
-from chess_teacher.utils.pipeline_utils.pipeline_steps import LoadingStrategy, LoadToDatabaseStep
 
 DUMP_PATH_EXTRA = "dump_path"
 DUMP_ACCOUNT_EXTRA = "dump_account"
@@ -58,24 +64,27 @@ class DownloadLichessDumpStep(PipelineStep):
         self.logger.info("[%s] Dump ready path=%s", self.name, path)
 
 
-class WriteDumpRawGamesStep(LoadToDatabaseStep):
-    """Sample one speed and bucket, then load the dump raw-games table."""
+class WriteDumpIngestFilesStep(PipelineStep):
+    """Sample one bucket and write Lichess JSONL into the ingested folder."""
 
-    def __init__(self, *, speed: str, bucket: str, seed: int = 0) -> None:
-        super().__init__(
-            name="WriteDumpRawGames",
-            data_class=DumpRawGame,
-            loading_strategy=LoadingStrategy.MERGE,
-            merge_strategy=MergeStrategy.upsert(),
-        )
+    def __init__(
+        self,
+        *,
+        speed: str,
+        bucket: str,
+        seed: int = 0,
+        storage: ObjectStorage | None = None,
+    ) -> None:
+        super().__init__(name="WriteDumpIngestFiles")
         self.speed = speed
         self.bucket = bucket
         self.seed = seed
+        self._storage = storage
 
-    def _load_records(self, db_client: DatabaseClient, context: PipelineContext) -> pl.DataFrame:
+    def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         dump_path = context.extras.get(DUMP_PATH_EXTRA)
         if not isinstance(dump_path, Path):
-            raise ValueError("WriteDumpRawGames requires a downloaded dump path")
+            raise ValueError("WriteDumpIngestFiles requires a downloaded dump path")
         sample = sample_lichess_dump(
             dump_path,
             speed=self.speed,
@@ -86,6 +95,7 @@ class WriteDumpRawGamesStep(LoadToDatabaseStep):
             seed=self.seed,
         )
         context.extras[DUMP_GAME_COUNT_EXTRA] = len(sample.records)
+        account = ensure_dump_account(db_client, speed=self.speed, bucket=self.bucket)
         if not sample.records:
             self.logger.info(
                 "[%s] No sampled games speed=%s bucket=%s",
@@ -93,14 +103,19 @@ class WriteDumpRawGamesStep(LoadToDatabaseStep):
                 self.speed,
                 self.bucket,
             )
-            return pl.DataFrame()
-        account = ensure_dump_account(db_client, speed=self.speed, bucket=self.bucket)
+            return
         context.extras[DUMP_ACCOUNT_EXTRA] = account
-        rows = [raw_game_from_sample(record, account)._to_db_record() for record in sample.records]
-        self.logger.info(
-            "[%s] Sampled games=%s account=%s",
-            self.name,
-            len(rows),
-            account.account_id,
+        storage = self._storage if self._storage is not None else get_raw_storage()
+        prefix = build_daily_key(ObjectStorage.resolve_key("ingested", account.account_id))
+        output_key = ObjectStorage.resolve_key(prefix, f"Lichess_{uuid4().hex}.jsonl")
+        records = [lichess_record_from_sample(record) for record in sample.records]
+        FileWriterFactory.get_writer(FileType.JSONL, logger=self.logger).write(
+            records, output_key, storage
         )
-        return pl.DataFrame(rows)
+        self.logger.info(
+            "[%s] Wrote games=%s account=%s key=%s",
+            self.name,
+            len(records),
+            account.account_id,
+            output_key,
+        )

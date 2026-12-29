@@ -5,11 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+from chess_teacher.pipelines.baseline_dump.ingest import bucket_username
 from chess_teacher.pipelines.baseline_dump.pipeline_steps import (
     DUMP_ACCOUNT_EXTRA,
     DUMP_GAME_COUNT_EXTRA,
     DownloadLichessDumpStep,
-    WriteDumpRawGamesStep,
+    WriteDumpIngestFilesStep,
 )
 from chess_teacher.pipelines.baseline_dump.tables import (
     DumpAccount,
@@ -21,8 +22,10 @@ from chess_teacher.pipelines.baseline_dump.tables import (
     DumpRawGame,
 )
 from chess_teacher.pipelines.baseline_dump.training import DumpBaselineTraining
+from chess_teacher.pipelines.ingestion.pipeline_steps import LoadIngestedFilesToDB
 from chess_teacher.pipelines.neural_network.main import run_training_scheme_pipeline
 from chess_teacher.pipelines.preprocessing.main import run_preprocessing_pipeline
+from chess_teacher.platform.account import AccountPlatform
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.pipeline_utils.pipeline_base import Pipeline, PipelineContext
@@ -53,12 +56,21 @@ def build_dump_ingestion_pipeline(
     seed: int = 0,
 ) -> Pipeline:
     """Download the monthly dump, then write this bucket's raw games."""
+    account = DumpAccount.from_username_and_platform(
+        bucket_username(speed, bucket),
+        AccountPlatform.LICHESS,
+    )
     return Pipeline(
         name=f"dump_ingestion_{speed}_{bucket}",
         user_id=f"dump:{speed}:{bucket}",
+        account_id=account.account_id,
         steps=[
             DownloadLichessDumpStep(month=month, download_dir=download_dir),
-            WriteDumpRawGamesStep(speed=speed, bucket=bucket, seed=seed),
+            WriteDumpIngestFilesStep(speed=speed, bucket=bucket, seed=seed),
+            LoadIngestedFilesToDB(
+                accounts_class=DumpAccount,
+                raw_games_class=DumpRawGame,
+            ),
         ],
         lock_timeout_hours=_DUMP_LOCK_HOURS,
     )

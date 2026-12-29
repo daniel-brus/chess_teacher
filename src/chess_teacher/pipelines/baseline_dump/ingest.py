@@ -28,10 +28,9 @@ def ensure_dump_account(db_client: DatabaseClient, *, speed: str, bucket: str) -
     return account
 
 
-def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> DumpRawGame:
-    """Build the Lichess-shaped raw row the existing preprocessor already reads."""
-    winner = None
-    payload = {
+def lichess_record_from_sample(record: SampledGameRecord) -> dict[str, object]:
+    """Lichess JSON the existing ingestion loader already knows how to read."""
+    return {
         "id": record.game_id,
         "rated": True,
         "variant": "standard",
@@ -40,7 +39,7 @@ def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> Dum
         "createdAt": 1_767_225_600_000,
         "endedAt": 1_767_225_600_000,
         "status": "resign",
-        "winner": winner,
+        "winner": None,
         "clock": {
             "initial": record.initial_seconds,
             "increment": record.increment_seconds,
@@ -50,6 +49,11 @@ def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> Dum
             "black": {"user": {"name": record.black}, "rating": record.black_rating},
         },
     }
+
+
+def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> DumpRawGame:
+    """Build the Lichess-shaped raw row the existing preprocessor already reads."""
+    payload = lichess_record_from_sample(record)
     return DumpRawGame(
         game_id=DumpRawGame.generate_id({
             "account_id": account.account_id,
