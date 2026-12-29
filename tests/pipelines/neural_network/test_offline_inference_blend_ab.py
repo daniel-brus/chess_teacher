@@ -5,12 +5,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.hybrid_val_score import blend_candidate_logits
-from chess_teacher.pipelines.neural_network.offline_inference_blend_ab import (
+from chess_teacher.pipelines.neural_network.offline.offline_inference_blend_ab import (
     _ARM_ALPHA,
     _ARMS,
     format_report,
 )
+from chess_teacher.pipelines.neural_network.training.hybrid_val_score import blend_candidate_logits
 
 
 def test_arm_alpha_map() -> None:

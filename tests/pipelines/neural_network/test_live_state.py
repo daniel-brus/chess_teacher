@@ -5,7 +5,7 @@ from __future__ import annotations
 import chess
 import numpy as np
 
-from chess_teacher.pipelines.neural_network.live_state import (
+from chess_teacher.pipelines.neural_network.model.live_state import (
     _opponent_move_flags,
     compose_live_state_vector,
 )

@@ -59,10 +59,14 @@ def _get_daily_ingest_prefix(account: Account) -> str:
     return build_daily_key(_get_account_storage_prefix("ingested", account))
 
 
-def _fetch_account(db_client: DatabaseClient, context: PipelineContext) -> Account:
+def _fetch_account(
+    db_client: DatabaseClient,
+    context: PipelineContext,
+    accounts_class: type[Account] = Account,
+) -> Account:
     if context.account_id is None:
         raise PipelineError("account_id is required for ingestion pipeline steps")
-    return Account.fetch_from_db(db_client, id=context.account_id)
+    return accounts_class.fetch_from_db(db_client, id=context.account_id)
 
 
 class IngestionFromAPIStreamStep(PipelineStep):
@@ -141,24 +145,27 @@ class LoadIngestedFilesToDB(StorageToTableStep):
         *,
         mode: PipelineMode = PipelineMode.INCREMENTAL,
         storage: ObjectStorage | None = None,
+        accounts_class: type[Account] = Account,
+        raw_games_class: type[RawGame] = RawGame,
     ) -> None:
         super().__init__(
             name="LoadIngestedFilesToDB",
             storage_path="",
             file_type=_INGESTION_FILE_TYPE,
-            data_class=RawGame,
+            data_class=raw_games_class,
             storage=storage,
             transformations=[
                 SerializeRawResponseTransformation(),
                 ExtractFileMetadataTransformation(),
-                JoinWithTableTransformation(with_data_class=Account),
+                JoinWithTableTransformation(with_data_class=accounts_class),
                 ExtractPlatformGameIdTransformation(),
-                CreateHashedIdTransformation(data_class=RawGame),
+                CreateHashedIdTransformation(data_class=raw_games_class),
             ],
             loading_strategy=LoadingStrategy.MERGE,
             merge_strategy=ingestion_load_merge_strategy(mode),
         )
         self.mode = mode
+        self.accounts_class = accounts_class
         self._account: Account | None = None
         self._ingested_prefix = ""
         self._failed_prefix = ""
@@ -170,7 +177,7 @@ class LoadIngestedFilesToDB(StorageToTableStep):
         return _get_account_storage_prefix(folder, self._account)
 
     def _resolve_storage_paths(self, db_client: DatabaseClient, context: PipelineContext) -> None:
-        account = _fetch_account(db_client, context)
+        account = _fetch_account(db_client, context, self.accounts_class)
         self._account = account
         self._ingested_prefix = self._account_prefix("ingested")
         self._failed_prefix = self._account_prefix("failed")

@@ -7,25 +7,28 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.board_encoder import (
+from chess_teacher.pipelines.neural_network.model.board_encoder import (
     BOARD_TRUNK_LAYER_NAMES,
     HybridBoardTrainer,
     freeze_board_trunk_layers,
     model_is_hybrid_board_compatible,
 )
-from chess_teacher.pipelines.neural_network.board_tensor import (
+from chess_teacher.pipelines.neural_network.model.board_tensor import (
     BOARD_TENSOR_CHANNELS,
     BOARD_TENSOR_SHAPE,
 )
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
-from chess_teacher.pipelines.neural_network.train import CandidateStreamScan
-from chess_teacher.pipelines.neural_network.training_slot import FitMemoryError
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.model.train import CandidateStreamScan
+from chess_teacher.pipelines.neural_network.training.training_slot import FitMemoryError
 from chess_teacher.utils.chess_utils import Color
 
 
 def test_tensorflow_thread_caps_are_set_before_import(monkeypatch) -> None:
-    import chess_teacher.pipelines.neural_network.tf_runtime as tf_runtime
+    import chess_teacher.pipelines.neural_network.model.tf_runtime as tf_runtime
 
     monkeypatch.setattr(tf_runtime, "_env_configured", False)
     for name in ("TF_NUM_INTRAOP_THREADS", "TF_NUM_INTEROP_THREADS", "TF_ENABLE_ONEDNN_OPTS"):
@@ -144,18 +147,18 @@ def test_fit_uses_warm_start_epochs_when_parent_weights_load(monkeypatch) -> Non
     )
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.scan_candidate_stream",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.scan_candidate_stream",
         lambda *args, **kwargs: scan,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.candidate_batch_dataset",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.candidate_batch_dataset",
         lambda *args, **kwargs: (dataset, 2, 2),
     )
     monkeypatch.setattr(trainer, "load_or_build", lambda **kwargs: (model, False))
     monkeypatch.setattr(trainer, "_compile_model", lambda model, learning_rate: model)
     monkeypatch.setattr(trainer, "_set_optimizer_lr", lambda model, lr: None)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.fit_host_has_memory",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.fit_host_has_memory",
         lambda: True,
     )
 
@@ -190,18 +193,18 @@ def test_fit_keeps_20_epochs_on_cold_start(monkeypatch) -> None:
     )
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.scan_candidate_stream",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.scan_candidate_stream",
         lambda *args, **kwargs: scan,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.candidate_batch_dataset",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.candidate_batch_dataset",
         lambda *args, **kwargs: (dataset, 1, 1),
     )
     monkeypatch.setattr(trainer, "load_or_build", lambda **kwargs: (model, True))
     monkeypatch.setattr(trainer, "_compile_model", lambda model, learning_rate: model)
     monkeypatch.setattr(trainer, "_set_optimizer_lr", lambda model, lr: None)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.fit_host_has_memory",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.fit_host_has_memory",
         lambda: True,
     )
 
@@ -271,7 +274,7 @@ def test_freeze_board_trunk_requires_warm_parent(monkeypatch) -> None:
         batch_paths=["batch-0.npz"],
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.scan_candidate_stream",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.scan_candidate_stream",
         lambda *args, **kwargs: scan,
     )
     monkeypatch.setattr(trainer, "load_or_build", lambda **kwargs: (MagicMock(), True))
@@ -317,23 +320,23 @@ def test_select_best_val_restores_best_weights(monkeypatch) -> None:
         batch_paths=["batch-0.npz"],
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.scan_candidate_stream",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.scan_candidate_stream",
         lambda *args, **kwargs: scan,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.candidate_batch_dataset",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.candidate_batch_dataset",
         lambda *args, **kwargs: (dataset, 1, 1),
     )
     monkeypatch.setattr(trainer, "load_or_build", lambda **kwargs: (model, False))
     monkeypatch.setattr(trainer, "_compile_model", lambda model, learning_rate: model)
     monkeypatch.setattr(trainer, "_set_optimizer_lr", lambda model, lr: None)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.fit_host_has_memory",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.fit_host_has_memory",
         lambda: True,
     )
     losses = iter([0.50, 0.40, 0.45])
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.hybrid_val_score.score_hybrid_val_log_loss",
+        "chess_teacher.pipelines.neural_network.training.hybrid_val_score.score_hybrid_val_log_loss",
         lambda _model, _val: next(losses),
     )
 
@@ -367,11 +370,11 @@ def _patched_fit(monkeypatch, trainer: HybridBoardTrainer, *, memory: list[bool]
         batch_paths=["batch-0.npz"],
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.scan_candidate_stream",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.scan_candidate_stream",
         lambda *args, **kwargs: scan,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.candidate_batch_dataset",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.candidate_batch_dataset",
         lambda *args, **kwargs: (dataset, 1, 1),
     )
     monkeypatch.setattr(trainer, "load_or_build", lambda **kwargs: (model, True))
@@ -383,7 +386,7 @@ def _patched_fit(monkeypatch, trainer: HybridBoardTrainer, *, memory: list[bool]
         return next(answers)
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.board_encoder.fit_host_has_memory",
+        "chess_teacher.pipelines.neural_network.model.board_encoder.fit_host_has_memory",
         _memory,
     )
     return model

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.neural_network.offline_disagree_boost_ab import (
+from chess_teacher.pipelines.neural_network.offline.offline_disagree_boost_ab import (
     _ARM_BOOST,
     format_report,
 )

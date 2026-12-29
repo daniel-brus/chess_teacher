@@ -22,19 +22,21 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from chess_teacher.pipelines.neural_network.board_encoder import load_hybrid_board_keras
-from chess_teacher.pipelines.neural_network.eval_metrics import (
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT, SplitBucket
+from chess_teacher.pipelines.neural_network.model.board_encoder import load_hybrid_board_keras
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
     format_eval_delta,
     format_eval_metrics,
 )
-from chess_teacher.pipelines.neural_network.hybrid_val_score import score_hybrid_datums
-from chess_teacher.pipelines.neural_network.offline_eval import load_account_registry_bucket_datums
-from chess_teacher.pipelines.neural_network.serve_gate import (
+from chess_teacher.pipelines.neural_network.training.hybrid_val_score import score_hybrid_datums
+from chess_teacher.pipelines.neural_network.training.offline_eval import (
+    load_account_registry_bucket_datums,
+)
+from chess_teacher.pipelines.neural_network.training.serve_gate import (
     evaluate_serve_gate_metrics,
     serve_gate_reason,
 )
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT, SplitBucket
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main

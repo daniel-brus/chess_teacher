@@ -7,15 +7,13 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     TrainingDataStore,
     count_new_moves_since,
     fetch_training_data_since,
 )
 
-_EXCLUDE = (
-    "NOT EXISTS (SELECT 1 FROM ml.game_split_assignments gs WHERE gs.bucket IN ('val', 'test'))"
-)
+_EXCLUDE = "NOT EXISTS (SELECT 1 FROM \"ml\".\"game_split_assignments\" gs WHERE gs.bucket IN ('val', 'test'))"
 
 
 def _store() -> TrainingDataStore:
@@ -116,7 +114,7 @@ def test_wrappers_forward_extra_where(monkeypatch: pytest.MonkeyPatch) -> None:
             return [], None
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.create_training_set.TrainingDataStore",
+        "chess_teacher.pipelines.neural_network.data.create_training_set.TrainingDataStore",
         FakeStore,
     )
     assert count_new_moves_since(None, extra_where=_EXCLUDE) == 1

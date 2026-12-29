@@ -15,7 +15,7 @@ from chess_teacher.bots.strength_steps import (
     StrengthRequest,
     run_baseline_strength_pipeline,
 )
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     PersonalModel,
     StrengthRating,

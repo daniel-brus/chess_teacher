@@ -46,6 +46,7 @@ ALLOWED_SCRIPTS = frozenset({
     "ops/mlflow_db_upgrade.py",
     "ops/start_model_tree.py",
     "ops/training_queue_reset.py",
+    "ops/rating_band_baseline_job.py",
 })
 
 _SCRIPT_JOB_TEMPLATE = REPO_ROOT / "orchestration" / "k8s" / "job" / "script.yaml"

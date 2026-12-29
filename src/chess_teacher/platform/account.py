@@ -80,7 +80,7 @@ class Account(TableDataClass):
     latest_ingestion: datetime | None = None
 
     @classmethod
-    def from_username_and_platform(cls, username: str, platform: AccountPlatform) -> Account:
+    def from_username_and_platform(cls, username: str, platform: AccountPlatform) -> Self:
         username = normalize_platform_username(username, platform)
         return cls(
             account_id=cls.generate_id({"username": username, "platform": platform}),

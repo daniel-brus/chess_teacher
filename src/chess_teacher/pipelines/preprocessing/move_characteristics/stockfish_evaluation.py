@@ -11,7 +11,7 @@ from chess_teacher.pipelines.fen_eval_cache.service import (
     FenEvalRequest,
     get_position_eval_service,
 )
-from chess_teacher.pipelines.neural_network.candidate_eval import CANDIDATE_STOCKFISH_NODES
+from chess_teacher.pipelines.neural_network.model.candidate_eval import CANDIDATE_STOCKFISH_NODES
 from chess_teacher.pipelines.preprocessing.fen_characteristic import FenCharacteristicTransformation
 from chess_teacher.utils.env_utils import get_stockfish_path
 from chess_teacher.utils.exception_utils import TransformationError

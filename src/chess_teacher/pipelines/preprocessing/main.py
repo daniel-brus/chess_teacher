@@ -1,7 +1,11 @@
 from __future__ import annotations
 
+from chess_teacher.pipelines.ingestion.raw_games import RawGame
 from chess_teacher.pipelines.modes import PipelineMode
-from chess_teacher.pipelines.neural_network.split_steps import AssignGameSplitsStep
+from chess_teacher.pipelines.neural_network.data.models import GameSplitAssignment
+from chess_teacher.pipelines.neural_network.data.split_steps import AssignGameSplitsStep
+from chess_teacher.pipelines.preprocessing.games import Game
+from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
 from chess_teacher.pipelines.preprocessing.pipeline_steps import (
     EnrichCheapMoveCharacteristicsStep,
     EnrichExpensiveMoveCharacteristicsStep,
@@ -19,6 +23,12 @@ def run_preprocessing_pipeline(
     *,
     mode: PipelineMode = PipelineMode.INCREMENTAL,
     progress_window: ProgressWindow | None = None,
+    raw_games_class: type[RawGame] = RawGame,
+    games_class: type[Game] = Game,
+    moves_class: type[Move] = Move,
+    characteristics_class: type[MoveCharacteristics] = MoveCharacteristics,
+    splits_class: type[GameSplitAssignment] = GameSplitAssignment,
+    accounts_class: type[Account] = Account,
 ) -> PipelineRunResult:
     """Build an account-scoped preprocessing pipeline and run it.
 
@@ -29,11 +39,33 @@ def run_preprocessing_pipeline(
         user_id=user_id,
         account_id=account.account_id,
         steps=[
-            RawGamesToGamesStep(mode=mode),
-            ExtractUserMovesStep(mode=mode),
-            EnrichCheapMoveCharacteristicsStep(mode=mode),
-            EnrichExpensiveMoveCharacteristicsStep(mode=mode),
-            AssignGameSplitsStep(),
+            RawGamesToGamesStep(
+                mode=mode,
+                raw_games_class=raw_games_class,
+                games_class=games_class,
+                accounts_class=accounts_class,
+            ),
+            ExtractUserMovesStep(
+                mode=mode,
+                games_class=games_class,
+                moves_class=moves_class,
+            ),
+            EnrichCheapMoveCharacteristicsStep(
+                mode=mode,
+                moves_class=moves_class,
+                characteristics_class=characteristics_class,
+            ),
+            EnrichExpensiveMoveCharacteristicsStep(
+                mode=mode,
+                moves_class=moves_class,
+                characteristics_class=characteristics_class,
+            ),
+            AssignGameSplitsStep(
+                games_class=games_class,
+                moves_class=moves_class,
+                characteristics_class=characteristics_class,
+                splits_class=splits_class,
+            ),
         ],
         progress_window=progress_window,
     )

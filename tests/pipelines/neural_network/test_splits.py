@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.splits import (
+from chess_teacher.pipelines.neural_network.data.splits import (
     DEFAULT_SPLIT_SALT,
     SplitBucket,
     format_split_summary,

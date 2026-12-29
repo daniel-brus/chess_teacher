@@ -7,8 +7,12 @@ from unittest.mock import MagicMock
 
 import numpy as np
 
-from chess_teacher.pipelines.neural_network import eval_metrics, promotion, train
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
+from chess_teacher.pipelines.neural_network.model import train
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.training import eval_metrics, promotion
 
 
 def test_candidate_style_scorer_uses_model_aware_inputs(monkeypatch: Any) -> None:

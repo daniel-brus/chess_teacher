@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import chess
 
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     _CHARS_TRAINING_COLUMNS,
     _GAME_TRAINING_COLUMNS,
     _MOVE_TRAINING_COLUMNS,

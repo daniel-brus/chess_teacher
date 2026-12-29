@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import PROCESSED_FLAG_PERSONAL
+from chess_teacher.pipelines.neural_network.data.models import PROCESSED_FLAG_PERSONAL
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
 from scripts.ops.offline_user_catch_up import run_offline_user_catch_up
 
 

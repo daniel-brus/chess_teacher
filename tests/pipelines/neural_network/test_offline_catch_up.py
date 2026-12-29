@@ -9,10 +9,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import offline_catch_up
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.pipeline_steps import MIN_NEW_MOVES_BASELINE
-from chess_teacher.pipelines.neural_network.splits import GameSplitResult, SplitBucket, SplitCounts
+from chess_teacher.pipelines.neural_network.data.splits import (
+    GameSplitResult,
+    SplitBucket,
+    SplitCounts,
+)
+from chess_teacher.pipelines.neural_network.offline import offline_catch_up
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.pipeline_steps import MIN_NEW_MOVES_BASELINE
 
 
 def _metrics() -> EvalMetrics:
@@ -124,8 +128,8 @@ def test_source_does_not_import_production_pipelines() -> None:
     assert "run_baseline_training_pipeline" not in src
     assert "run_baseline_promotion_pipeline" not in src
     assert "loop_until_caught_up" not in src
-    assert "from chess_teacher.pipelines.neural_network.catch_up" not in src
-    assert "from chess_teacher.pipelines.neural_network import catch_up" not in src
+    assert "from chess_teacher.pipelines.neural_network.training.catch_up" not in src
+    assert "from chess_teacher.pipelines.neural_network.training import catch_up" not in src
 
 
 def test_already_caught_up_returns_zero(monkeypatch: pytest.MonkeyPatch) -> None:

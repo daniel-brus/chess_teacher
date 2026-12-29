@@ -16,8 +16,8 @@ from chess_teacher.maintenance.pipeline_steps import (
     LoadRawLogsStep,
     PromoteWarningErrorLogsStep,
 )
-from chess_teacher.pipelines.neural_network.main import run_baseline_training_pipeline
-from chess_teacher.pipelines.neural_network.schemes import ModelTraining
+from chess_teacher.pipelines.neural_network.training.main import run_baseline_training_pipeline
+from chess_teacher.pipelines.neural_network.training.schemes import ModelTraining
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.env_utils import get_optional_env_variable
 from chess_teacher.utils.logging import get_logger

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import chess
 import numpy as np
 
-from chess_teacher.pipelines.neural_network.candidate_eval import candidate_move_rows
+from chess_teacher.pipelines.neural_network.model.candidate_eval import candidate_move_rows
 from chess_teacher.utils.logging import get_logger
 
 logger = get_logger()

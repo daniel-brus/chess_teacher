@@ -16,7 +16,7 @@ def main() -> None:
     container_bind = "0.0.0.0"  # nosec B104
     host = get_optional_env_variable("ENGINE_WORKER_BIND", container_bind).strip() or container_bind
     raw_port = get_optional_env_variable("ENGINE_WORKER_PORT", "8080").strip() or "8080"
-    from chess_teacher.pipelines.neural_network.engine_worker_app import serve
+    from chess_teacher.pipelines.neural_network.worker.engine_worker_app import serve
 
     serve(token, host, int(raw_port))
 

@@ -7,11 +7,11 @@ from typing import Any
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_MOVE_FEAT_KEYS,
     MOVE_FEAT_DIM,
 )
-from chess_teacher.pipelines.neural_network.eval_metrics import (
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
     PREDICT_BATCH_ROWS,
     EvalMetrics,
     PackedCandidateEval,
@@ -87,7 +87,7 @@ def test_score_models_chunked_matches_full_pack(monkeypatch: pytest.MonkeyPatch)
         )
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.eval_metrics.pack_datums_for_eval",
+        "chess_teacher.pipelines.neural_network.training.eval_metrics.pack_datums_for_eval",
         fake_pack,
     )
     model = _SequencedLogitModel(logits)

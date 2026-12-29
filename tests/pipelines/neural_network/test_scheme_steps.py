@@ -7,8 +7,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     PROCESSED_FLAG_BASELINE,
     PROCESSED_FLAG_PERSONAL,
     BaselineModel,
@@ -16,7 +15,9 @@ from chess_teacher.pipelines.neural_network.models import (
     PersonalModel,
     TrainingState,
 )
-from chess_teacher.pipelines.neural_network.scheme_steps import (
+from chess_teacher.pipelines.neural_network.data.split_registry import SplitRegistry
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.training.scheme_steps import (
     SKIP_KEY,
     AdoptParentBaselineStep,
     AdvanceTrainingCursorStep,
@@ -29,9 +30,11 @@ from chess_teacher.pipelines.neural_network.scheme_steps import (
     TrainModelStep,
     build_training_scheme_steps,
 )
-from chess_teacher.pipelines.neural_network.schemes import ModelTraining, resolve_training_parent
-from chess_teacher.pipelines.neural_network.split_registry import SplitRegistry
-from chess_teacher.pipelines.neural_network.training_scheme import (
+from chess_teacher.pipelines.neural_network.training.schemes import (
+    ModelTraining,
+    resolve_training_parent,
+)
+from chess_teacher.pipelines.neural_network.training.training_scheme import (
     ModelHandle,
     ParentBaselineDecision,
     PromotionDecision,
@@ -262,7 +265,7 @@ def _stub_mlflow_tracker(monkeypatch: Any) -> None:
         return None
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.mlflow_utils.MLflowTracker.__init__",
+        "chess_teacher.pipelines.neural_network.training.mlflow_utils.MLflowTracker.__init__",
         init,
     )
 
@@ -270,7 +273,7 @@ def _stub_mlflow_tracker(monkeypatch: Any) -> None:
 def test_score_sends_candidate_and_parent_to_the_process(monkeypatch: Any) -> None:
     _stub_mlflow_tracker(monkeypatch)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.mlflow_utils.MLflowTracker.require_keras_weights",
+        "chess_teacher.pipelines.neural_network.training.mlflow_utils.MLflowTracker.require_keras_weights",
         lambda self, uri: Path("/tmp/served.keras"),
     )
     process = _RecordingProcess({
@@ -441,7 +444,7 @@ def _weights_row(
 
 def _no_parent_baseline(monkeypatch: Any) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         lambda db: None,
     )
 
@@ -449,12 +452,12 @@ def _no_parent_baseline(monkeypatch: Any) -> None:
 def test_parent_is_the_users_latest_promotion(monkeypatch: Any) -> None:
     _no_parent_baseline(monkeypatch)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: _weights_row("v3", "s3://user", True),
     )
     baseline = MagicMock()
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         baseline,
     )
     handle = resolve_training_parent(MagicMock(), "user-1")
@@ -467,11 +470,11 @@ def test_parent_is_the_users_latest_promotion(monkeypatch: Any) -> None:
 def test_parent_falls_back_to_latest_baseline_promotion(monkeypatch: Any) -> None:
     _no_parent_baseline(monkeypatch)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: _weights_row("v1", None, False),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         lambda db, status: _weights_row("v9", "s3://base", True),
     )
     handle = resolve_training_parent(MagicMock(), "user-1")
@@ -483,11 +486,11 @@ def test_parent_falls_back_to_latest_baseline_promotion(monkeypatch: Any) -> Non
 def test_parent_cold_starts_when_no_promotion_exists(monkeypatch: Any) -> None:
     _no_parent_baseline(monkeypatch)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: None,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         lambda db, status: None,
     )
     assert resolve_training_parent(MagicMock(), "user-1") is None
@@ -497,11 +500,11 @@ def test_parent_cold_starts_when_no_promotion_exists(monkeypatch: Any) -> None:
 def test_platform_parent_ignores_user_models(monkeypatch) -> None:
     user_lookup = MagicMock()
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         user_lookup,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         lambda db, status: _weights_row("v2", "s3://base", True),
     )
     handle = resolve_training_parent(MagicMock(), None)
@@ -517,7 +520,7 @@ def test_user_run_pools_every_linked_account(monkeypatch) -> None:
         MagicMock(account_id="acct-b"),
     ]
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.User.fetch_from_db",
+        "chess_teacher.pipelines.neural_network.training.schemes.User.fetch_from_db",
         lambda db, id: user,
     )
     seen: dict[str, object] = {}
@@ -536,7 +539,7 @@ def test_user_run_pools_every_linked_account(monkeypatch) -> None:
         return 4
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     assert ModelTraining("user-1").count_pending(MagicMock()) == 4
@@ -562,7 +565,7 @@ def test_platform_run_uses_every_account(monkeypatch) -> None:
         return 1
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     assert ModelTraining().count_pending(MagicMock()) == 1
@@ -579,7 +582,7 @@ def test_pending_stays_on_never_tried_games_while_that_front_is_large(monkeypatc
         return 5000
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     assert ModelTraining().count_pending(MagicMock()) == 5000
@@ -595,7 +598,7 @@ def test_pending_includes_the_back_after_the_front_is_short(monkeypatch) -> None
         return 100 if max_attempts == 0 else 1400
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     assert ModelTraining().count_pending(MagicMock()) == 1400
@@ -615,11 +618,11 @@ def test_batch_keeps_one_miss_behind_a_full_front(monkeypatch) -> None:
         return [object()], ["g-new"]
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.fetch_unprocessed_train_batch",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.fetch_unprocessed_train_batch",
         fetch,
     )
     datums, game_ids = ModelTraining().load_train_batch(MagicMock())
@@ -641,11 +644,11 @@ def test_batch_reaches_the_back_when_the_front_is_short(monkeypatch) -> None:
         return [object()], ["g-miss"]
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.count_unprocessed_train",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.count_unprocessed_train",
         count,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.TrainingDataStore.fetch_unprocessed_train_batch",
+        "chess_teacher.pipelines.neural_network.training.schemes.TrainingDataStore.fetch_unprocessed_train_batch",
         fetch,
     )
     ModelTraining().load_train_batch(MagicMock())
@@ -672,7 +675,7 @@ def _install_align_stubs(
     else:
         parent = _parent_row(parent_version)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         lambda db: parent,
     )
     if served_parent is None:
@@ -681,7 +684,7 @@ def _install_align_stubs(
         served = MagicMock()
         served.parent_baseline_version = served_parent
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: served,
     )
     state = TrainingState(scope="user:user-1", personal_queue_baseline=stored)
@@ -709,7 +712,7 @@ def _install_align_stubs(
         MagicMock(account_id="acct-a"),
     ]
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.User.fetch_from_db",
+        "chess_teacher.pipelines.neural_network.training.schemes.User.fetch_from_db",
         lambda db, id: user,
     )
     return seen
@@ -718,7 +721,7 @@ def _install_align_stubs(
 def test_align_is_a_noop_for_the_platform_queue(monkeypatch: Any) -> None:
     lookup = MagicMock()
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         lookup,
     )
     ModelTraining().align_personal_queue(MagicMock())
@@ -773,7 +776,7 @@ def test_align_clears_a_queue_that_was_never_aligned(monkeypatch: Any) -> None:
 
 
 def test_scheme_eval_loads_capped_registry_val(monkeypatch: Any) -> None:
-    from chess_teacher.pipelines.neural_network.pipeline_steps import (
+    from chess_teacher.pipelines.neural_network.training.pipeline_steps import (
         MAX_MOVES_PER_REGISTRY_VAL_EVAL,
     )
 
@@ -796,7 +799,7 @@ def test_scheme_eval_loads_capped_registry_val(monkeypatch: Any) -> None:
         return ["datum"]
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.load_registry_val_datums",
+        "chess_teacher.pipelines.neural_network.training.schemes.load_registry_val_datums",
         fake_load,
     )
     out = ModelTraining().load_eval_datums(MagicMock())
@@ -893,11 +896,11 @@ def test_personal_run_does_not_adopt_a_parent_baseline() -> None:
 
 def test_personal_run_keeps_a_model_trained_on_the_current_parent(monkeypatch: Any) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         lambda db: _weights_row("v2", "s3://base", True),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: _weights_row(
             "v5",
             "s3://user",
@@ -907,7 +910,7 @@ def test_personal_run_keeps_a_model_trained_on_the_current_parent(monkeypatch: A
     )
     latest = MagicMock()
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         latest,
     )
     handle = resolve_training_parent(MagicMock(), "user-1")
@@ -921,11 +924,11 @@ def test_personal_run_resets_when_its_model_descends_from_an_older_parent(
     monkeypatch: Any,
 ) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         lambda db: _weights_row("v2", "s3://base", True),
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.PersonalModel.latest_promotion_for_user",
+        "chess_teacher.pipelines.neural_network.training.schemes.PersonalModel.latest_promotion_for_user",
         lambda db, user_id: _weights_row(
             "v5",
             "s3://user",
@@ -943,11 +946,11 @@ def test_personal_run_resets_when_its_model_descends_from_an_older_parent(
 def test_platform_run_ignores_the_parent_baseline_pointer(monkeypatch: Any) -> None:
     pointer = MagicMock()
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.current_parent_baseline",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.current_parent_baseline",
         pointer,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.schemes.BaselineModel.latest_with_status",
+        "chess_teacher.pipelines.neural_network.training.schemes.BaselineModel.latest_with_status",
         lambda db, status: _weights_row("v8", "s3://prod", True),
     )
     handle = resolve_training_parent(MagicMock(), None)
@@ -1105,7 +1108,7 @@ def test_score_parent_baseline_uses_the_child_for_a_different_model(monkeypatch:
     process = _RecordingProcess(scored)
     _stub_mlflow_tracker(monkeypatch)
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.mlflow_utils.MLflowTracker.require_keras_weights",
+        "chess_teacher.pipelines.neural_network.training.mlflow_utils.MLflowTracker.require_keras_weights",
         lambda self, uri: Path("/tmp/old.keras"),
     )
     context = PipelineContext()
@@ -1280,7 +1283,7 @@ def test_platform_promotion_archives_production_when_the_parent_handle_is_missin
 def test_scheme_steps_do_not_name_either_model_chain() -> None:
     source = (
         Path(__file__).resolve().parents[3]
-        / "src/chess_teacher/pipelines/neural_network/scheme_steps.py"
+        / "src/chess_teacher/pipelines/neural_network/training/scheme_steps.py"
     ).read_text()
     lowered = source.lower()
     assert "baselinemodel" not in lowered

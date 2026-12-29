@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.keras_weights import (
+from chess_teacher.pipelines.neural_network.model.keras_weights import (
     parse_s3_uri,
     presign_keras_weights_url,
     resolve_keras_weights_path,

@@ -16,8 +16,12 @@ evals in Postgres. Those feed whatever greenfield trainer wins Phase 2c+.
 See ``.agents/docs/ml-training-roadmap.md`` (greenfield / POC assumptions) and
 ``.agents/docs/ml-phase2c-board-encoder.md``.
 
-Keep this package init free of eager imports from ``main`` / ``promotion``:
-leaf modules (e.g. ``candidate_eval``) must stay importable from ``bots``
+Submodules: ``data`` (training rows and splits), ``model`` (encoder and Keras),
+``training`` (schemes and pipeline entry points), ``worker`` (engine worker),
+``offline`` (experiment scripts).
+
+Keep this package init free of eager imports from ``training.main`` / ``promotion``:
+leaf modules (e.g. ``model.candidate_eval``) must stay importable from ``bots``
 without pulling the full train/promote graph (and without cycling through
 ``pipelines.runner``).
 """

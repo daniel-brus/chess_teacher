@@ -6,8 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from chess_teacher.pipelines.baseline_dump.tables import DumpBucketBaseline
 from chess_teacher.pipelines.ingestion.raw_games import RawGame
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     GameSplitAssignment,
     PersonalModel,
@@ -42,6 +43,7 @@ CLASSES_TO_TEST: list[type[TableDataClass]] = [
     GameSplitAssignment,
     StrengthGame,
     StrengthRating,
+    DumpBucketBaseline,
 ]
 
 

@@ -7,7 +7,7 @@ where = ["src"]
 
 
 [tool.setuptools.package-data]
-"chess_teacher" = ["**/*.yml"]
+"chess_teacher" = ["**/*.yml", "**/*.json"]
 
 [tool.ruff]
 line-length = 100

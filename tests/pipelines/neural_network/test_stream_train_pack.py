@@ -8,22 +8,22 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network import train as train_mod
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import TrainingBatch
+from chess_teacher.pipelines.neural_network.model import train as train_mod
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_MOVE_FEAT_KEYS,
     MAX_CANDIDATES,
     MOVE_FEAT_DIM,
 )
-from chess_teacher.pipelines.neural_network.candidate_losses import (
+from chess_teacher.pipelines.neural_network.model.candidate_losses import (
     DEFAULT_SOFT_TEMPERATURE_PAWNS,
     pack_candidate_targets_for_loss,
 )
-from chess_teacher.pipelines.neural_network.create_training_set import TrainingBatch
-from chess_teacher.pipelines.neural_network.ply_weights import (
+from chess_teacher.pipelines.neural_network.model.ply_weights import (
     candidate_style_sample_weights,
     user_finetune_sample_weights,
 )
-from chess_teacher.pipelines.neural_network.train import (
+from chess_teacher.pipelines.neural_network.model.train import (
     BaselineTrainer,
     candidate_batch_dataset,
     global_sample_weights,

@@ -7,12 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.scheme_steps import (
+from chess_teacher.pipelines.neural_network.training.scheme_steps import (
     SKIP_KEY,
     ReleaseTrainingSlotStep,
     WaitForTrainingSlotStep,
 )
-from chess_teacher.pipelines.neural_network.training_slot import (
+from chess_teacher.pipelines.neural_network.training.training_slot import (
     DbTrainingSlot,
     PartialTrainingError,
     TrainingSlotRecord,
@@ -256,7 +256,7 @@ def test_memory_check_uses_mem_available(monkeypatch: pytest.MonkeyPatch) -> Non
         )
 
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.training_slot.snapshot_host_pressure",
+        "chess_teacher.pipelines.neural_network.training.training_slot.snapshot_host_pressure",
         _pressure,
     )
     assert pipeline_host_has_memory() is False

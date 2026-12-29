@@ -221,7 +221,7 @@ Key files:
 - `src/chess_teacher/pipelines/neural_network/promotion.py` — eval + promotion
 - `src/chess_teacher/pipelines/neural_network/create_training_set.py` — data loading
 - `src/chess_teacher/pipelines/neural_network/ply_weights.py` — sample weights
-- `src/chess_teacher/pipelines/neural_network/main.py` — production entrypoints
+- `src/chess_teacher/pipelines/neural_network/training/main.py` — production entrypoints
 - `src/chess_teacher/pipelines/neural_network/offline_eval.py` — shared offline split/URI helpers
 - `src/chess_teacher/pipelines/neural_network/split_steps.py` — `AssignGameSplitsStep` (last preprocessing step)
 

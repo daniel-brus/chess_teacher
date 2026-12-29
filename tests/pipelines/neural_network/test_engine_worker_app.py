@@ -6,8 +6,8 @@ import json
 import threading
 from http.server import ThreadingHTTPServer
 
-from chess_teacher.pipelines.neural_network.engine_worker_app import EngineWorkerApp
-from chess_teacher.pipelines.neural_network.engine_worker_lanes import admit
+from chess_teacher.pipelines.neural_network.worker.engine_worker_app import EngineWorkerApp
+from chess_teacher.pipelines.neural_network.worker.engine_worker_lanes import admit
 from chess_teacher.utils.engine_worker.client import EngineWorkerClient
 from chess_teacher.utils.engine_worker.errors import EngineWorkerBusyError
 
@@ -131,7 +131,9 @@ def test_evaluate_jobs_run_one_at_a_time() -> None:
 
 
 def test_poll_returns_each_log_line_once() -> None:
-    from chess_teacher.pipelines.neural_network.engine_worker_app import logger as engine_logger
+    from chess_teacher.pipelines.neural_network.worker.engine_worker_app import (
+        logger as engine_logger,
+    )
 
     def evaluate(_op: str, payload: dict) -> dict:
         engine_logger.info("remote batch %s", payload["name"])
@@ -159,7 +161,7 @@ def test_poll_returns_each_log_line_once() -> None:
 
 
 def test_log_buffer_reports_a_gap_when_lines_were_dropped() -> None:
-    from chess_teacher.pipelines.neural_network.engine_worker_app import Job
+    from chess_teacher.pipelines.neural_network.worker.engine_worker_app import Job
 
     job = Job(job_id="1", op="fit", lane="train", payload={})
     for index in range(2001):

@@ -27,23 +27,26 @@ import time
 
 import numpy as np
 
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES
-from chess_teacher.pipelines.neural_network.create_training_set import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import (
     TrainingBatch,
     TrainingDatum,
 )
-from chess_teacher.pipelines.neural_network.eval_metrics import (
-    compute_candidate_style_metrics,
-    format_eval_metrics,
+from chess_teacher.pipelines.neural_network.data.splits import (
+    DEFAULT_SPLIT_SALT,
+    format_split_summary,
 )
-from chess_teacher.pipelines.neural_network.offline_eval import load_registry_split
-from chess_teacher.pipelines.neural_network.ply_weights import candidate_style_sample_weights
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT, format_split_summary
-from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
-from chess_teacher.pipelines.neural_network.train import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import MAX_CANDIDATES
+from chess_teacher.pipelines.neural_network.model.ply_weights import candidate_style_sample_weights
+from chess_teacher.pipelines.neural_network.model.tf_runtime import ensure_tensorflow_logging
+from chess_teacher.pipelines.neural_network.model.train import (
     BaselineTrainer,
     pack_candidate_targets,
 )
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
+    compute_candidate_style_metrics,
+    format_eval_metrics,
+)
+from chess_teacher.pipelines.neural_network.training.offline_eval import load_registry_split
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main

@@ -35,29 +35,31 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
-from chess_teacher.pipelines.neural_network.board_encoder import (
+from chess_teacher.pipelines.neural_network.data.create_training_set import TrainingDataStore
+from chess_teacher.pipelines.neural_network.data.models import PROCESSED_FLAG_PERSONAL
+from chess_teacher.pipelines.neural_network.data.split_registry import get_split_registry
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT, SplitBucket
+from chess_teacher.pipelines.neural_network.model.board_encoder import (
     HybridBoardTrainer,
     load_hybrid_board_keras,
 )
-from chess_teacher.pipelines.neural_network.create_training_set import TrainingDataStore
-from chess_teacher.pipelines.neural_network.eval_metrics import (
+from chess_teacher.pipelines.neural_network.offline.offline_user_finetune import (
+    DEFAULT_USER_STYLE_DISAGREE_BOOST,
+    MIN_USER_TRAIN_MOVES,
+)
+from chess_teacher.pipelines.neural_network.training.eval_metrics import (
     EvalMetrics,
     evaluate_datums,
     format_eval_delta,
     format_eval_metrics,
 )
-from chess_teacher.pipelines.neural_network.models import PROCESSED_FLAG_PERSONAL
-from chess_teacher.pipelines.neural_network.offline_eval import (
+from chess_teacher.pipelines.neural_network.training.offline_eval import (
     account_registry_extra_where,
     load_account_registry_bucket_datums,
 )
-from chess_teacher.pipelines.neural_network.offline_user_finetune import (
-    DEFAULT_USER_STYLE_DISAGREE_BOOST,
-    MIN_USER_TRAIN_MOVES,
+from chess_teacher.pipelines.neural_network.training.pipeline_steps import (
+    MAX_MOVES_PER_BASELINE_BATCH,
 )
-from chess_teacher.pipelines.neural_network.pipeline_steps import MAX_MOVES_PER_BASELINE_BATCH
-from chess_teacher.pipelines.neural_network.split_registry import get_split_registry
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT, SplitBucket
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main

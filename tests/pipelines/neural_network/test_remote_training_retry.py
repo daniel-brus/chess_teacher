@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.remote_training import _run_direct
+from chess_teacher.pipelines.neural_network.worker.remote_training import _run_direct
 from chess_teacher.utils.engine_worker.errors import (
     EngineWorkerRejectedError,
     EngineWorkerUnreachableError,
@@ -20,7 +20,9 @@ class _Client:
         self.models = 0
         self.state = "waiting_inputs"
 
-    def submit(self, op: str, payload: dict[str, Any], *, idempotency_key: str | None = None) -> dict:
+    def submit(
+        self, op: str, payload: dict[str, Any], *, idempotency_key: str | None = None
+    ) -> dict:
         del op, payload, idempotency_key
         return {"job_id": "job-1", "state": self.state}
 
@@ -57,7 +59,7 @@ def test_direct_transfer_retries_a_dropped_upload_start_and_model_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.remote_training.time.sleep",
+        "chess_teacher.pipelines.neural_network.worker.remote_training.time.sleep",
         lambda _s: None,
     )
     client = _Client()
@@ -80,7 +82,7 @@ def test_lost_start_reply_continues_when_the_job_already_started(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.remote_training.time.sleep",
+        "chess_teacher.pipelines.neural_network.worker.remote_training.time.sleep",
         lambda _s: None,
     )
     client = _Client()
@@ -110,7 +112,7 @@ def test_direct_transfer_does_not_retry_a_rejected_upload(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.remote_training.time.sleep",
+        "chess_teacher.pipelines.neural_network.worker.remote_training.time.sleep",
         lambda _s: None,
     )
     client = _Client()

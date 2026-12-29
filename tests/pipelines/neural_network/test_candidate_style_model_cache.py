@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import train
+from chess_teacher.pipelines.neural_network.model import train
 
 
 @pytest.fixture(autouse=True)

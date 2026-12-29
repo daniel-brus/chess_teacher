@@ -6,17 +6,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import offline_arch_sweep
-from chess_teacher.pipelines.neural_network.candidate_eval import (
-    CANDIDATE_MOVE_FEAT_VERSION,
-    MOVE_FEAT_DIM,
-)
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
-from chess_teacher.pipelines.neural_network.splits import (
+from chess_teacher.pipelines.neural_network.data.splits import (
     GameSplitResult,
     SplitBucket,
     SplitCounts,
 )
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    CANDIDATE_MOVE_FEAT_VERSION,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.offline import offline_arch_sweep
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
 
 
 def _metrics(*, disagree: float) -> EvalMetrics:

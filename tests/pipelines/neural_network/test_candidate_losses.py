@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import numpy as np
 
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.candidate_losses import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.model.candidate_losses import (
     DEFAULT_LOSS_KIND,
     DEFAULT_SF_MIX_ALPHA,
     pack_candidate_targets_for_loss,
@@ -13,7 +16,7 @@ from chess_teacher.pipelines.neural_network.candidate_losses import (
     sf_best_indices_from_eval,
     soft_labels_from_delta_vs_best,
 )
-from chess_teacher.pipelines.neural_network.material_regime import (
+from chess_teacher.pipelines.neural_network.model.material_regime import (
     material_regime_flags,
     only_kings_and_pawns,
     piece_count,

@@ -21,8 +21,8 @@ from __future__ import annotations
 
 import argparse
 
-from chess_teacher.pipelines.neural_network.split_registry import get_split_registry
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
+from chess_teacher.pipelines.neural_network.data.split_registry import get_split_registry
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
 

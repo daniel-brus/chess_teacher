@@ -46,7 +46,7 @@ import argparse
 import sys
 
 from chess_teacher.bots.presets import invalidate_baseline_presets_cache
-from chess_teacher.pipelines.neural_network.model_tree import (
+from chess_teacher.pipelines.neural_network.training.model_tree import (
     format_model_tree_reset,
     stamp_model_tree_started_at,
     start_new_model_tree,

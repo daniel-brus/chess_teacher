@@ -11,7 +11,7 @@ from collections.abc import Sequence
 import altair as alt
 import polars as pl
 
-from chess_teacher.pipelines.neural_network.training_progress import (
+from chess_teacher.pipelines.neural_network.training.training_progress import (
     METRIC_OPTIONS,
     ChartPoint,
     ScoreAxis,

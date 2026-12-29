@@ -15,13 +15,13 @@ from pathlib import Path
 
 import chess
 
-from chess_teacher.pipelines.neural_network.board_encoder import HybridBoardTrainer
-from chess_teacher.pipelines.neural_network.candidate_eval import MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.live_state import compose_live_state_vector
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
 )
+from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
+from chess_teacher.pipelines.neural_network.model.candidate_eval import MOVE_FEAT_DIM
+from chess_teacher.pipelines.neural_network.model.live_state import compose_live_state_vector
 from chess_teacher.utils.db.client import DatabaseClient, get_db_client
 from chess_teacher.utils.general_utils import get_current_datetime
 

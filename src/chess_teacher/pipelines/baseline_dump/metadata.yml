@@ -1,0 +1,97 @@
+tables:
+  accounts:
+    schema: baseline_dump
+    table: accounts
+    copy_from:
+      path: ../../platform/metadata.yml
+      key: accounts
+  raw_games:
+    schema: baseline_dump
+    table: raw_games
+    copy_from:
+      path: ../ingestion/metadata.yml
+      key: raw_games
+  games:
+    schema: baseline_dump
+    table: games
+    copy_from:
+      path: ../preprocessing/metadata.yml
+      key: games
+  moves:
+    schema: baseline_dump
+    table: moves
+    copy_from:
+      path: ../preprocessing/metadata.yml
+      key: moves
+  move_characteristics:
+    schema: baseline_dump
+    table: move_characteristics
+    copy_from:
+      path: ../preprocessing/metadata.yml
+      key: move_characteristics
+  game_split_assignments:
+    schema: baseline_dump
+    table: game_split_assignments
+    copy_from:
+      path: ../neural_network/metadata.yml
+      key: game_split_assignments
+  bucket_baselines:
+    schema: baseline_dump
+    table: bucket_baselines
+    comment: Frozen rating-band models trained from the Lichess dump. Not served by live play.
+    primary_key:
+      - id
+    indexes:
+      - name: idx_bucket_baselines_speed_bucket
+        columns: [speed, bucket]
+    columns:
+      - name: id
+        data_type: text
+        nullable: false
+        comment: Hashed ID from speed, bucket, and version
+      - name: speed
+        data_type: text
+        nullable: false
+        comment: blitz or rapid
+      - name: bucket
+        data_type: text
+        nullable: false
+        comment: Chess.com rating bucket id
+      - name: version
+        data_type: text
+        nullable: false
+        comment: Per-bucket version label, starting at v1
+      - name: model_uri
+        data_type: text
+        nullable: false
+        comment: Artifact URI for the trained weights
+      - name: trained_at
+        data_type: timestamptz
+        nullable: false
+      - name: mlflow_run_id
+        data_type: text
+        nullable: true
+      - name: eligible
+        data_type: boolean
+        nullable: false
+        default: false
+        comment: True after the position suite passes for this bucket
+      - name: suite_passed
+        data_type: boolean
+        nullable: true
+      - name: suite_blunder_rate
+        data_type: double precision
+        nullable: true
+      - name: suite_best_move_rate
+        data_type: double precision
+        nullable: true
+      - name: arena_elo
+        data_type: double precision
+        nullable: true
+      - name: arena_stderr
+        data_type: double precision
+        nullable: true
+      - name: arena_anchor_elo
+        data_type: integer
+        nullable: true
+        comment: Stockfish UCI_Elo the arena started from

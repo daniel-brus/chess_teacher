@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chess_teacher.pipelines.neural_network.offline_update_rule_ab import (
+from chess_teacher.pipelines.neural_network.offline.offline_update_rule_ab import (
     mix_replay,
     split_train_by_game,
 )

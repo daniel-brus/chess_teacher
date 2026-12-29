@@ -10,8 +10,8 @@ from io import BytesIO
 import streamlit as st
 from PIL import Image, ImageDraw, ImageFont
 
-from chess_teacher.pipelines.neural_network.models import StrengthRating
-from chess_teacher.pipelines.neural_network.training_progress import (
+from chess_teacher.pipelines.neural_network.data.models import StrengthRating
+from chess_teacher.pipelines.neural_network.training.training_progress import (
     LineageLayout,
     LineageNode,
     format_arena_rating,

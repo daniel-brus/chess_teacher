@@ -5,11 +5,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_MOVE_FEAT_KEYS,
     MOVE_FEAT_DIM,
 )
-from chess_teacher.pipelines.neural_network.ply_weights import (
+from chess_teacher.pipelines.neural_network.model.ply_weights import (
     best_vs_second_gap_pawns,
     candidate_style_sample_weights,
     forced_move_downweight_factor,
@@ -31,13 +31,11 @@ def _feats_with_evals(evals_pawns: list[list[float]]) -> tuple[np.ndarray, np.nd
 
 
 def test_second_vs_best_delta_and_gap() -> None:
-    feats, mask = _feats_with_evals(
-        [
-            [3.0, 1.0, 0.0],  # delta -2.0
-            [0.5, 0.4],  # delta -0.1
-            [1.0],  # single -> 0
-        ]
-    )
+    feats, mask = _feats_with_evals([
+        [3.0, 1.0, 0.0],  # delta -2.0
+        [0.5, 0.4],  # delta -0.1
+        [1.0],  # single -> 0
+    ])
     delta = second_vs_best_delta_pawns(feats, mask)
     gap = best_vs_second_gap_pawns(feats, mask)
     np.testing.assert_allclose(delta, [-2.0, -0.1, 0.0], atol=1e-4)

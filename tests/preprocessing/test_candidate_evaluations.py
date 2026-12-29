@@ -9,7 +9,7 @@ from chess_teacher.pipelines.fen_eval_cache.service import (
     reset_position_eval_service_for_tests,
 )
 from chess_teacher.pipelines.fen_eval_cache.store import MemoryEvalStore
-from chess_teacher.pipelines.neural_network.candidate_eval import PAYLOAD_KEY_EVALS
+from chess_teacher.pipelines.neural_network.model.candidate_eval import PAYLOAD_KEY_EVALS
 from chess_teacher.pipelines.preprocessing.move_characteristics.candidate_evaluations import (
     CandidateEvaluationsTransformation,
 )

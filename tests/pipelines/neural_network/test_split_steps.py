@@ -6,9 +6,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.split_registry import BackfillResult
-from chess_teacher.pipelines.neural_network.split_steps import AssignGameSplitsStep
-from chess_teacher.pipelines.neural_network.splits import DEFAULT_SPLIT_SALT
+from chess_teacher.pipelines.neural_network.data.split_registry import BackfillResult
+from chess_teacher.pipelines.neural_network.data.split_steps import AssignGameSplitsStep
+from chess_teacher.pipelines.neural_network.data.splits import DEFAULT_SPLIT_SALT
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext
 
 
@@ -28,7 +28,7 @@ def test_assign_game_splits_calls_registry_for_account() -> None:
         already_assigned=3,
     )
     with patch(
-        "chess_teacher.pipelines.neural_network.split_steps.SplitRegistry.ensure_eligible_games_for_account",
+        "chess_teacher.pipelines.neural_network.data.split_steps.SplitRegistry.ensure_eligible_games_for_account",
         return_value=result,
     ) as ensure:
         AssignGameSplitsStep().run(db, context)

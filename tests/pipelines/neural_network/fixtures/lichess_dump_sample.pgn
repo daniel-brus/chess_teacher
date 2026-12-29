@@ -1,0 +1,144 @@
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/keepboth"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1480"]
+[TimeControl "180+2"]
+
+1. e4 e5 2. Nf3 Nc6 1-0
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/variant01"]
+[White "Alice"]
+[Black "Carol"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[Variant "Chess960"]
+[TimeControl "180+2"]
+
+1. e4 e5 2. Nf3 Nc6 1-0
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/botgame1"]
+[White "EngineBot"]
+[Black "Alice"]
+[Result "0-1"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[WhiteTitle "BOT"]
+[TimeControl "180+2"]
+
+1. e4 e5 2. Nf3 Nc6 0-1
+
+[Event "Rated Bullet game"]
+[Site "https://lichess.org/bullet001"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "60+0"]
+
+1. e4 e5 2. Nf3 Nc6 1-0
+
+[Event "Rated Rapid game"]
+[Site "https://lichess.org/rapid001"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1/2-1/2"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "600+0"]
+
+1. d4 d5 2. c4 e6 1/2-1/2
+
+[Event "Rated Classical game"]
+[Site "https://lichess.org/classic1"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "1800+0"]
+
+1. e4 e5 2. Nf3 Nc6 1-0
+
+[Event "Casual Blitz game"]
+[Site "https://lichess.org/casual01"]
+[White "Alice"]
+[Black "Bob"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+2"]
+
+1. e4 e5 2. Nf3 Nc6 1-0
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/oneside1"]
+[White "LowRated"]
+[Black "Alice"]
+[Result "0-1"]
+[WhiteElo "1100"]
+[BlackElo "1500"]
+[TimeControl "300+0"]
+
+1. e4 c5 2. Nf3 d6 0-1
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/heavy001"]
+[White "Heavy"]
+[Black "Opp1"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+0"]
+
+1. e4 e5 1-0
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/heavy002"]
+[White "Opp2"]
+[Black "Heavy"]
+[Result "0-1"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+0"]
+
+1. d4 d5 0-1
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/heavy003"]
+[White "Heavy"]
+[Black "Opp3"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+0"]
+
+1. c4 e5 1-0
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/heavy004"]
+[White "Opp4"]
+[Black "Heavy"]
+[Result "0-1"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+0"]
+
+1. Nf3 d5 0-1
+
+[Event "Rated Blitz game"]
+[Site "https://lichess.org/heavy005"]
+[White "Heavy"]
+[Black "Opp5"]
+[Result "1-0"]
+[WhiteElo "1500"]
+[BlackElo "1500"]
+[TimeControl "180+0"]
+
+1. g3 d5 1-0

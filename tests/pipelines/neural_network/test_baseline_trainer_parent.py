@@ -8,9 +8,12 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
-from chess_teacher.pipelines.neural_network import train as train_mod
-from chess_teacher.pipelines.neural_network.candidate_eval import MAX_CANDIDATES, MOVE_FEAT_DIM
-from chess_teacher.pipelines.neural_network.train import BaselineTrainer
+from chess_teacher.pipelines.neural_network.model import train as train_mod
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
+)
+from chess_teacher.pipelines.neural_network.model.train import BaselineTrainer
 
 
 class _Datum:

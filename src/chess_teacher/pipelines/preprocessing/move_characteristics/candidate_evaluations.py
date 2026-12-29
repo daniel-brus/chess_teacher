@@ -15,7 +15,7 @@ import polars as pl
 
 from chess_teacher.pipelines.fen_eval_cache.keys import position_key
 from chess_teacher.pipelines.fen_eval_cache.service import FenEvalRequest, get_position_eval_service
-from chess_teacher.pipelines.neural_network.candidate_eval import (
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_STOCKFISH_DEPTH,
     CANDIDATE_STOCKFISH_NODES,
 )

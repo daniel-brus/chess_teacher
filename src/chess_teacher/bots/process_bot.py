@@ -164,8 +164,8 @@ def _https_model_url(model_uri: str) -> str:
         return model_uri
     from uuid import uuid4
 
-    from chess_teacher.pipelines.neural_network.keras_weights import presign_keras_weights_url
-    from chess_teacher.pipelines.neural_network.mlflow_utils import MLflowTracker
+    from chess_teacher.pipelines.neural_network.model.keras_weights import presign_keras_weights_url
+    from chess_teacher.pipelines.neural_network.training.mlflow_utils import MLflowTracker
     from chess_teacher.utils.engine_worker.client import PRESIGN_TTL_S
     from chess_teacher.utils.engine_worker.errors import EngineWorkerUnreachableError
     from chess_teacher.utils.object_storage.factory import get_raw_storage

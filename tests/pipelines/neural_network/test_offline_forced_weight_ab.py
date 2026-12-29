@@ -8,8 +8,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from chess_teacher.pipelines.neural_network import offline_forced_weight_ab as forced
-from chess_teacher.pipelines.neural_network.eval_metrics import EvalMetrics
+from chess_teacher.pipelines.neural_network.offline import offline_forced_weight_ab as forced
+from chess_teacher.pipelines.neural_network.training.eval_metrics import EvalMetrics
 
 
 def test_parents_must_be_a_pair(tmp_path) -> None:

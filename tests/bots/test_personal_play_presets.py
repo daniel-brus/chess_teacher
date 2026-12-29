@@ -17,14 +17,14 @@ from chess_teacher.bots.presets import (
     personal_preset_key,
     reset_baseline_presets_cache_for_tests,
 )
-from chess_teacher.pipelines.neural_network.candidate_eval import (
-    MAX_CANDIDATES,
-    MOVE_FEAT_DIM,
-)
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
+)
+from chess_teacher.pipelines.neural_network.model.candidate_eval import (
+    MAX_CANDIDATES,
+    MOVE_FEAT_DIM,
 )
 
 USER = "user-a"

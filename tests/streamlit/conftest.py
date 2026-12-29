@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import polars as pl
 import pytest
 
-from chess_teacher.pipelines.neural_network.training_progress import TrainingProgress
+from chess_teacher.pipelines.neural_network.training.training_progress import TrainingProgress
 from chess_teacher.platform.user import User
 
 
@@ -85,7 +85,7 @@ def patch_streamlit_page_deps(
         lambda _db: empty,
     )
     monkeypatch.setattr(
-        "chess_teacher.pipelines.neural_network.training_progress.load_training_progress",
+        "chess_teacher.pipelines.neural_network.training.training_progress.load_training_progress",
         lambda _db, _user_id: TrainingProgress(baselines=(), personals=(), scores=()),
     )
     return smoke_user

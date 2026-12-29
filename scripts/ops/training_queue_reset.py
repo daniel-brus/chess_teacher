@@ -23,7 +23,9 @@ from __future__ import annotations
 import argparse
 import sys
 
-from chess_teacher.pipelines.neural_network.training_queue_reset import reset_training_queues
+from chess_teacher.pipelines.neural_network.training.training_queue_reset import (
+    reset_training_queues,
+)
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main

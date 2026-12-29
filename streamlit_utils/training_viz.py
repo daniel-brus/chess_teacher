@@ -7,13 +7,13 @@ from datetime import datetime
 
 import streamlit as st
 
-from chess_teacher.pipelines.neural_network.models import (
+from chess_teacher.pipelines.neural_network.data.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
     StrengthRating,
 )
-from chess_teacher.pipelines.neural_network.training_progress import (
+from chess_teacher.pipelines.neural_network.training.training_progress import (
     ScoreAxis,
     SeriesSelection,
     TrainingProgress,
