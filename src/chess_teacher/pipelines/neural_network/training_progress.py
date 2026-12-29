@@ -14,6 +14,7 @@ from chess_teacher.pipelines.neural_network.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
+    StrengthRating,
     TrainingState,
 )
 from chess_teacher.pipelines.neural_network.training_scores import TrainingScore
@@ -30,6 +31,7 @@ class SubjectKind(StrEnum):
 
 
 class MetricKind(StrEnum):
+    ELO = "elo"
     TOP1 = "top1"
     TOP3 = "top3"
     SF_MEAN = "sf_mean"
@@ -48,6 +50,7 @@ class WeightKind(StrEnum):
 
 
 class ScoreAxis(StrEnum):
+    ELO = "elo"
     ACCURACY = "accuracy"
     PAWNS = "pawns"
 
@@ -57,6 +60,7 @@ SUBJECT_OPTIONS: tuple[tuple[SubjectKind, str], ...] = (
     (SubjectKind.MINE, "Mine"),
 )
 METRIC_OPTIONS: tuple[tuple[MetricKind, str], ...] = (
+    (MetricKind.ELO, "Elo"),
     (MetricKind.TOP1, "Top-1"),
     (MetricKind.TOP3, "Top-3"),
     (MetricKind.SF_MEAN, "SF mean gap"),
@@ -131,8 +135,8 @@ class SeriesSelection:
     def default(cls) -> SeriesSelection:
         return cls(
             subjects=frozenset({SubjectKind.BASELINE, SubjectKind.MINE}),
-            metrics=frozenset({MetricKind.TOP1, MetricKind.SF_MEAN}),
-            slices=frozenset({SliceKind.OVERALL, SliceKind.DISAGREE}),
+            metrics=frozenset({MetricKind.ELO, MetricKind.SF_MEAN}),
+            slices=frozenset({SliceKind.OVERALL}),
             weights=frozenset({WeightKind.UNWEIGHTED}),
         )
 
@@ -143,6 +147,7 @@ class TrainingProgress:
     personals: tuple[PersonalModel, ...]
     scores: tuple[TrainingScore, ...]
     model_tree_started_at: datetime | None = None
+    ratings: tuple[StrengthRating, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +159,9 @@ class ChartPoint:
     version: str
     status: str
     n_eval: int
+    metric: str
+    subject: str
+    stderr: float | None = None
 
 
 @dataclass(frozen=True)
@@ -209,12 +217,114 @@ def load_training_progress(db_client: DatabaseClient, user_id: str) -> TrainingP
         for score in scores
         if score.model_id in known and (score.user_id is None or score.user_id == user_id)
     )
+    ratings = _ratings_for_models(
+        StrengthRating.fetch_all_from_db(db_client, order_by='"computed_at" DESC'),
+        user_id=user_id,
+        baseline_versions={model.version for model in baselines},
+        personal_versions={model.version for model in personals},
+    )
     return TrainingProgress(
         baselines=baselines,
         personals=personals,
         scores=kept,
         model_tree_started_at=cutoff,
+        ratings=ratings,
     )
+
+
+def baseline_bot_id(version: str) -> str:
+    return f"baseline:{version}"
+
+
+def personal_bot_id(user_id: str, version: str) -> str:
+    return f"personal:{user_id}:{version}"
+
+
+def rating_by_bot_id(progress: TrainingProgress) -> dict[str, StrengthRating]:
+    return {rating.bot_id: rating for rating in progress.ratings}
+
+
+def format_arena_rating(rating: StrengthRating | None) -> str:
+    if rating is None:
+        return ""
+    return f"{rating.elo:.0f} ± {rating.stderr:.0f}"
+
+
+def arena_table_records(progress: TrainingProgress, user_id: str) -> list[dict[str, object]]:
+    """One row per visible model, newest training first. Unrated models stay listed."""
+    ratings = rating_by_bot_id(progress)
+    rows: list[tuple[datetime, str, dict[str, object]]] = []
+    for baseline in progress.baselines:
+        rating = ratings.get(baseline_bot_id(baseline.version))
+        rows.append((
+            baseline.trained_at,
+            baseline.version,
+            _arena_row(
+                "Baseline",
+                baseline.version,
+                baseline.status,
+                baseline.trained_at,
+                rating,
+            ),
+        ))
+    for personal in progress.personals:
+        rating = ratings.get(personal_bot_id(user_id, personal.version))
+        rows.append((
+            personal.trained_at,
+            personal.version,
+            _arena_row("Mine", personal.version, personal.status, personal.trained_at, rating),
+        ))
+    rows.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return [record for _trained, _version, record in rows]
+
+
+def _arena_row(
+    kind: str,
+    version: str,
+    status: BaselineModelStatus,
+    trained_at: datetime,
+    rating: StrengthRating | None,
+) -> dict[str, object]:
+    return {
+        "Model": f"{kind} {version}",
+        "Status": _STATUS_LABEL.get(status, "Candidate"),
+        "Trained": trained_at,
+        "Elo": "" if rating is None else str(round(rating.elo)),
+        "±": "" if rating is None else str(round(rating.stderr)),
+        "Games": "" if rating is None else str(rating.games_used),
+        "Against": "" if rating is None else _anchor_label(rating.anchor_set_id),
+        "Scored": ""
+        if rating is None
+        else rating.computed_at.strftime("%Y-%m-%d %H:%M"),
+    }
+
+
+def _anchor_label(anchor_set_id: str) -> str:
+    parts = []
+    for anchor in anchor_set_id.split("+"):
+        prefix = "stockfish:elo:"
+        parts.append(anchor.removeprefix(prefix) if anchor.startswith(prefix) else anchor)
+    return " then ".join(parts)
+
+
+def _ratings_for_models(
+    ratings: list[StrengthRating],
+    *,
+    user_id: str,
+    baseline_versions: set[str],
+    personal_versions: set[str],
+) -> tuple[StrengthRating, ...]:
+    """Keep the newest rating for each visible baseline or personal model."""
+    wanted = {baseline_bot_id(version) for version in baseline_versions}
+    wanted.update(personal_bot_id(user_id, version) for version in personal_versions)
+    newest: dict[str, StrengthRating] = {}
+    for rating in ratings:
+        if rating.bot_id not in wanted:
+            continue
+        current = newest.get(rating.bot_id)
+        if current is None or rating.computed_at > current.computed_at:
+            newest[rating.bot_id] = rating
+    return tuple(newest.values())
 
 
 def series_label(
@@ -239,6 +349,9 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
     slices = [slice_kind for slice_kind in _SLICE_ORDER if slice_kind in selection.slices]
     weights = [weight for weight in _WEIGHT_ORDER if weight in selection.weights]
     points: list[ChartPoint] = []
+    if MetricKind.ELO in selection.metrics:
+        points.extend(_elo_points(progress, selection))
+    score_metrics = [metric for metric in metrics if metric is not MetricKind.ELO]
     for score in progress.scores:
         subject = SubjectKind.BASELINE if score.user_id is None else SubjectKind.MINE
         if subject not in selection.subjects:
@@ -247,7 +360,7 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
         if model is None:
             continue
         status = _STATUS_LABEL.get(model.status, "Candidate")
-        for metric in metrics:
+        for metric in score_metrics:
             for weight in weights:
                 if metric in _TOPK_METRICS:
                     for slice_kind in slices:
@@ -263,6 +376,8 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
                                 value,
                                 ScoreAxis.ACCURACY,
                                 status,
+                                metric=_METRIC_LABEL[metric],
+                                subject=_SUBJECT_LABEL[subject],
                             )
                         )
                     continue
@@ -276,6 +391,8 @@ def chart_points(progress: TrainingProgress, selection: SeriesSelection) -> list
                         value,
                         ScoreAxis.PAWNS,
                         status,
+                        metric=_METRIC_LABEL[metric],
+                        subject=_SUBJECT_LABEL[subject],
                     )
                 )
     points.sort(key=lambda point: (point.series, point.scored_at, point.version))
@@ -353,12 +470,58 @@ def _model_for_score(
     return personals.get(score.model_id)
 
 
+def _elo_points(progress: TrainingProgress, selection: SeriesSelection) -> list[ChartPoint]:
+    ratings = rating_by_bot_id(progress)
+    points: list[ChartPoint] = []
+    if SubjectKind.BASELINE in selection.subjects:
+        for baseline in progress.baselines:
+            rating = ratings.get(baseline_bot_id(baseline.version))
+            if rating is None:
+                continue
+            points.append(
+                _elo_point(rating, baseline.version, baseline.status, SubjectKind.BASELINE)
+            )
+    if SubjectKind.MINE in selection.subjects:
+        for personal in progress.personals:
+            rating = ratings.get(personal_bot_id(personal.user_id, personal.version))
+            if rating is None:
+                continue
+            points.append(
+                _elo_point(rating, personal.version, personal.status, SubjectKind.MINE)
+            )
+    return points
+
+
+def _elo_point(
+    rating: StrengthRating,
+    version: str,
+    status: BaselineModelStatus,
+    subject: SubjectKind,
+) -> ChartPoint:
+    label = series_label(subject, MetricKind.ELO, None, WeightKind.UNWEIGHTED)
+    return ChartPoint(
+        scored_at=rating.computed_at,
+        series=label,
+        value=rating.elo,
+        axis=ScoreAxis.ELO,
+        version=version,
+        status=_STATUS_LABEL.get(status, "Candidate"),
+        n_eval=rating.games_used,
+        metric=_METRIC_LABEL[MetricKind.ELO],
+        subject=_SUBJECT_LABEL[subject],
+        stderr=rating.stderr,
+    )
+
+
 def _point(
     score: TrainingScore,
     series: str,
     value: float,
     axis: ScoreAxis,
     status: str,
+    *,
+    metric: str,
+    subject: str,
 ) -> ChartPoint:
     return ChartPoint(
         scored_at=score.scored_at,
@@ -368,6 +531,8 @@ def _point(
         version=score.version,
         status=status,
         n_eval=score.n_eval,
+        metric=metric,
+        subject=subject,
     )
 
 

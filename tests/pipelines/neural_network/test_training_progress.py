@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 
@@ -12,6 +13,7 @@ from chess_teacher.pipelines.neural_network.models import (
     BaselineModel,
     BaselineModelStatus,
     PersonalModel,
+    StrengthRating,
     TrainingState,
 )
 from chess_teacher.pipelines.neural_network.training_progress import (
@@ -24,6 +26,7 @@ from chess_teacher.pipelines.neural_network.training_progress import (
     TrainingProgress,
     TrunkRow,
     WeightKind,
+    arena_table_records,
     chart_points,
     lineage_layout,
     load_training_progress,
@@ -36,9 +39,11 @@ from chess_teacher.pipelines.neural_network.training_scores import (
 )
 from streamlit_utils.training_chart import build_score_chart
 from streamlit_utils.training_lineage import (
+    _CANVAS_W,
     _DEFAULT_MAX_EVENTS,
     _layout_boxes,
     _place_chronological,
+    _render_png,
     lineage_edges,
 )
 
@@ -188,31 +193,26 @@ def _progress() -> TrainingProgress:
     )
 
 
-def test_default_lines_include_both_axes_and_skip_empty_slices() -> None:
-    points = chart_points(_progress(), SeriesSelection.default())
+def test_default_lines_are_elo_and_mean_gap_without_agree_slices() -> None:
+    progress = replace(
+        _progress(),
+        ratings=(
+            _rating("baseline:v2", elo=1810, hour=8),
+            _rating("personal:user-1:v2", elo=1600, hour=5),
+        ),
+    )
+    points = chart_points(progress, SeriesSelection.default())
     series = {point.series for point in points}
     assert series == {
-        series_label(
-            SubjectKind.BASELINE, MetricKind.TOP1, SliceKind.OVERALL, WeightKind.UNWEIGHTED
-        ),
-        series_label(
-            SubjectKind.BASELINE, MetricKind.TOP1, SliceKind.DISAGREE, WeightKind.UNWEIGHTED
-        ),
+        series_label(SubjectKind.BASELINE, MetricKind.ELO, None, WeightKind.UNWEIGHTED),
+        series_label(SubjectKind.MINE, MetricKind.ELO, None, WeightKind.UNWEIGHTED),
         series_label(SubjectKind.BASELINE, MetricKind.SF_MEAN, None, WeightKind.UNWEIGHTED),
-        series_label(SubjectKind.MINE, MetricKind.TOP1, SliceKind.OVERALL, WeightKind.UNWEIGHTED),
-        series_label(SubjectKind.MINE, MetricKind.TOP1, SliceKind.DISAGREE, WeightKind.UNWEIGHTED),
         series_label(SubjectKind.MINE, MetricKind.SF_MEAN, None, WeightKind.UNWEIGHTED),
     }
-    baseline_disagree = [
-        point
-        for point in points
-        if point.series
-        == series_label(
-            SubjectKind.BASELINE, MetricKind.TOP1, SliceKind.DISAGREE, WeightKind.UNWEIGHTED
-        )
-    ]
-    assert [point.version for point in baseline_disagree] == ["v2"]
-    assert {point.axis.value for point in points} == {"accuracy", "pawns"}
+    elo = next(point for point in points if point.metric == "Elo" and point.version == "v2" and point.subject == "Baseline")
+    assert elo.value == 1810
+    assert elo.stderr == 40
+    assert {point.axis.value for point in points} == {"elo", "pawns"}
 
 
 def test_weighted_and_top3_can_be_on_with_the_defaults() -> None:
@@ -384,12 +384,19 @@ def test_lineage_layout_is_two_tracks_with_shared_fork_rows() -> None:
     assert boxes["personal:v3"].x == boxes["personal:v2"].x
 
 
-def test_dual_axis_chart_keeps_accuracy_and_pawns_independent() -> None:
-    points = chart_points(_progress(), SeriesSelection.default())
-    chart = build_score_chart(points)
+def test_dual_axis_chart_keeps_elo_and_pawns_independent() -> None:
+    progress = replace(
+        _progress(),
+        ratings=(_rating("baseline:v2", elo=1810, hour=8),),
+    )
+    chart = build_score_chart(chart_points(progress, SeriesSelection.default()))
     assert chart is not None
     spec = chart.to_dict()
     assert spec["resolve"]["scale"]["y"] == "independent"
+    encodings = [layer["encoding"] for layer in spec["layer"] if "encoding" in layer]
+    assert any(encoding.get("strokeDash", {}).get("field") == "subject" for encoding in encodings)
+    assert any(encoding.get("shape", {}).get("field") == "marker" for encoding in encodings)
+    assert any(encoding.get("color", {}).get("field") == "metric" for encoding in encodings)
 
 
 def test_accuracy_only_chart_uses_one_axis() -> None:
@@ -404,6 +411,8 @@ def test_accuracy_only_chart_uses_one_axis() -> None:
     spec = chart.to_dict()
     assert "layer" not in spec
     assert spec["encoding"]["y"]["title"] == "Accuracy"
+    assert spec["encoding"]["shape"]["field"] == "marker"
+    assert spec["mark"]["point"]["filled"] is True
 
 
 def test_load_keeps_only_this_user_and_known_models(monkeypatch) -> None:
@@ -429,6 +438,11 @@ def test_load_keeps_only_this_user_and_known_models(monkeypatch) -> None:
         TrainingState,
         "for_baseline",
         lambda _db: TrainingState(scope="baseline"),
+    )
+    monkeypatch.setattr(
+        StrengthRating,
+        "fetch_all_from_db",
+        lambda _db, **_kwargs: [],
     )
     loaded = load_training_progress(MagicMock(), "user-1")
     assert {score.model_id for score in loaded.scores} == {
@@ -461,8 +475,75 @@ def test_load_hides_models_before_nuclear_cutoff(monkeypatch) -> None:
         "for_baseline",
         lambda _db: TrainingState(scope="baseline", model_tree_started_at=cutoff),
     )
+    monkeypatch.setattr(
+        StrengthRating,
+        "fetch_all_from_db",
+        lambda _db, **_kwargs: [],
+    )
     loaded = load_training_progress(MagicMock(), "user-1")
     assert {model.version for model in loaded.baselines} == {"v2"}
     assert {model.version for model in loaded.personals} == {"v1", "v2"}
     assert {score.model_id for score in loaded.scores} == {"base-v2", "me-v1", "me-v2"}
     assert loaded.model_tree_started_at == cutoff
+
+
+def _rating(bot_id: str, *, elo: float, hour: int) -> StrengthRating:
+    return StrengthRating(
+        id=f"{bot_id}-{hour}",
+        bot_id=bot_id,
+        anchor_set_id="stockfish:elo:1500",
+        elo=elo,
+        stderr=40.0,
+        games_used=100,
+        computed_at=_when(hour),
+    )
+
+
+def test_load_keeps_newest_rating_for_visible_models(monkeypatch) -> None:
+    progress = _progress()
+    monkeypatch.setattr(BaselineModel, "fetch_all_ordered", lambda _db: list(progress.baselines))
+    monkeypatch.setattr(
+        PersonalModel,
+        "rows_for_user",
+        lambda _db, user_id: list(progress.personals),
+    )
+    monkeypatch.setattr(
+        TrainingScore,
+        "fetch_all_from_db",
+        lambda _db, **_kwargs: list(progress.scores),
+    )
+    monkeypatch.setattr(
+        TrainingState,
+        "for_baseline",
+        lambda _db: TrainingState(scope="baseline"),
+    )
+    monkeypatch.setattr(
+        StrengthRating,
+        "fetch_all_from_db",
+        lambda _db, **_kwargs: [
+            _rating("baseline:v2", elo=1700, hour=4),
+            _rating("baseline:v2", elo=1810, hour=8),
+            _rating("personal:user-1:v2", elo=1600, hour=5),
+            _rating("personal:user-2:v2", elo=2100, hour=6),
+            _rating("baseline:v9", elo=1500, hour=7),
+        ],
+    )
+    loaded = load_training_progress(MagicMock(), "user-1")
+    by_bot = {rating.bot_id: rating.elo for rating in loaded.ratings}
+    assert by_bot == {"baseline:v2": 1810, "personal:user-1:v2": 1600}
+    rows = {row["Model"]: row["Elo"] for row in arena_table_records(loaded, "user-1")}
+    assert rows["Baseline v2"] == "1810"
+    assert rows["Mine v2"] == "1600"
+    assert rows["Baseline v1"] == ""
+
+
+def test_lineage_png_keeps_width_and_grows_with_the_tree() -> None:
+    small, _total = _place_chronological(
+        lineage_layout(_progress()), max_events=_DEFAULT_MAX_EVENTS
+    )
+    large, _total = _place_chronological(_dual_track_layout(), max_events=_DEFAULT_MAX_EVENTS)
+    small_png = _render_png(small)
+    large_png = _render_png(large)
+    assert small_png.size[0] == _CANVAS_W
+    assert large_png.size[0] == _CANVAS_W
+    assert large_png.size[1] > small_png.size[1]

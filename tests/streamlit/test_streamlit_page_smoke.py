@@ -154,6 +154,7 @@ def test_training_page_renders_scores_and_lineage(
     assert at.dataframe
     captions = [str(caption.value) for caption in at.caption]
     assert any("personal model" in caption for caption in captions)
+    assert any(str(header.value) == "Arena" for header in at.subheader)
 
 
 def test_privacy_page_renders() -> None:
