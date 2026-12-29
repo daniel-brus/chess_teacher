@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -28,6 +29,7 @@ from chess_teacher.pipelines.neural_network.pipeline_steps import MAX_MOVES_PER_
 from chess_teacher.pipelines.neural_network.rating_bands import bucket_arena_rating
 from chess_teacher.pipelines.preprocessing.games import Game
 from chess_teacher.pipelines.preprocessing.pipeline_steps import RawGamesToGamesStep
+from chess_teacher.utils.pipeline_utils.transformations import JoinWithTableTransformation
 
 
 def test_download_rejects_a_bad_month(tmp_path: Path) -> None:
@@ -41,14 +43,22 @@ def test_download_reuses_an_existing_month_file(tmp_path: Path) -> None:
     assert download_month_dump("2026-11", tmp_path) == target
 
 
-def test_dump_preprocess_step_reads_the_dump_tables() -> None:
+def test_dump_preprocess_step_reads_the_dump_tables(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "chess_teacher.utils.pipeline_utils.transformations.get_db_client",
+        lambda: MagicMock(),
+    )
     step = RawGamesToGamesStep(
         raw_games_class=DumpRawGame,
         games_class=DumpGame,
         accounts_class=DumpAccount,
     )
+    join = next(
+        item for item in step.transformations if isinstance(item, JoinWithTableTransformation)
+    )
     assert step.source_table_metadata.schema_name == "baseline_dump"
     assert step.table_metadata.schema_name == "baseline_dump"
+    assert join.with_table_metadata.schema_name == "baseline_dump"
     assert Game.get_metadata().schema_name == "games"
 
 
