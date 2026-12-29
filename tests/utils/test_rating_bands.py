@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from chess_teacher.pipelines.neural_network.rating_bands import (
+from chess_teacher.utils.chess_utils.rating_bands import (
     LICHESS_BLITZ_TO_CHESS_COM,
     LICHESS_RAPID_TO_CHESS_COM,
     BaselineSpeed,

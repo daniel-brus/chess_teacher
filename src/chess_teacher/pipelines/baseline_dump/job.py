@@ -8,7 +8,7 @@ from chess_teacher.pipelines.baseline_dump.pipeline import (
     DumpBucketResult,
     run_dump_bucket_pipeline,
 )
-from chess_teacher.pipelines.neural_network.rating_bands import BASELINE_SPEEDS, RATING_BUCKETS
+from chess_teacher.utils.chess_utils.rating_bands import BASELINE_SPEEDS, RATING_BUCKETS
 from chess_teacher.utils.db.client import get_db_client
 
 
