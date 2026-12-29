@@ -35,6 +35,12 @@ class Move(TableDataClass):
         return "moves"
 
     @classmethod
+    def get_metadata(cls):
+        from chess_teacher.utils.table_set import metadata_for
+
+        return metadata_for(cls)
+
+    @classmethod
     def get_id_hash_columns(cls) -> tuple[str, ...]:
         return ("game_id", "move_nr")
 
@@ -106,6 +112,12 @@ class MoveCharacteristics(TableDataClass):
     @classmethod
     def get_key(cls) -> str:
         return "move_characteristics"
+
+    @classmethod
+    def get_metadata(cls):
+        from chess_teacher.utils.table_set import metadata_for
+
+        return metadata_for(cls)
 
     @classmethod
     def get_id_hash_columns(cls) -> tuple[str, ...]:

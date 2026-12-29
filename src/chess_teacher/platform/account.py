@@ -117,6 +117,12 @@ class Account(TableDataClass):
         return "accounts"
 
     @classmethod
+    def get_metadata(cls):
+        from chess_teacher.utils.table_set import metadata_for
+
+        return metadata_for(cls)
+
+    @classmethod
     def get_yaml_path(cls) -> Path:
         return Path(__file__).parent / "metadata.yml"
 

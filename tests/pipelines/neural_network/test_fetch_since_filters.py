@@ -14,7 +14,7 @@ from chess_teacher.pipelines.neural_network.create_training_set import (
 )
 
 _EXCLUDE = (
-    "NOT EXISTS (SELECT 1 FROM ml.game_split_assignments gs WHERE gs.bucket IN ('val', 'test'))"
+    'NOT EXISTS (SELECT 1 FROM "ml"."game_split_assignments" gs WHERE gs.bucket IN (\'val\', \'test\'))'
 )
 
 

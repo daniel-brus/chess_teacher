@@ -311,13 +311,49 @@ class TableMetadata:
             if not isinstance(table_data, dict):
                 raise MetadataError(f"Table config for key '{key}' must be a mapping/object")
 
-            # Use from_dict to parse the table config
-            result = TableMetadata._from_dict_raw(table_data)
+            if "copy_from" in table_data:
+                result = TableMetadata._from_copy(table_data, source_path=Path(path))
+            else:
+                result = TableMetadata._from_dict_raw(table_data)
         except Exception as exc:
             logger.log_and_raise(
                 exc, "Error loading TableMetadata from YAML for key '{key}' at path '{path}': {exc}"
             )
         return result
+
+    @staticmethod
+    def _from_copy(raw: dict[str, Any], *, source_path: Path) -> TableMetadata:
+        """Copy columns, key, and indexes from another YAML table, under a new name."""
+        forbidden = [name for name in ("columns", "primary_key", "indexes") if name in raw]
+        if forbidden:
+            raise MetadataError("A copied table must not redefine " + ", ".join(forbidden))
+        copy_from = raw.get("copy_from")
+        if not isinstance(copy_from, dict):
+            raise MetadataError("copy_from must name the source metadata path and table key")
+        source_key = copy_from.get("key")
+        source_rel = copy_from.get("path")
+        if not isinstance(source_key, str) or not source_key.strip():
+            raise MetadataError("copy_from.key must be the source table key")
+        if not isinstance(source_rel, str) or not source_rel.strip():
+            raise MetadataError("copy_from.path must be the source metadata file")
+        schema_name = require_ident(raw.get("schema", ""), what="schema name").lower()
+        table_name = require_ident(raw.get("table", ""), what="table name").lower()
+        resolved = (source_path.parent / source_rel).resolve()
+        source = TableMetadata._load_from_yaml_by_key(source_key.strip(), resolved)
+        if source.schema_name == schema_name and source.table_name == table_name:
+            raise MetadataError("A copied table must use a different schema or table name")
+        comment = raw.get("comment")
+        comment = (
+            comment.strip() if isinstance(comment, str) and comment.strip() else source.comment
+        )
+        copied = object.__new__(TableMetadata)
+        object.__setattr__(copied, "schema_name", schema_name)
+        object.__setattr__(copied, "table_name", table_name)
+        object.__setattr__(copied, "columns", source.columns)
+        object.__setattr__(copied, "comment", comment)
+        object.__setattr__(copied, "primary_key", source.primary_key)
+        object.__setattr__(copied, "indexes", source.indexes)
+        return copied
 
     @staticmethod
     def _from_dict_raw(raw: dict[str, Any]) -> TableMetadata:

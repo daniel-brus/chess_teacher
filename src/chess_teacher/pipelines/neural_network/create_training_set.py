@@ -31,11 +31,34 @@ from chess_teacher.utils.logging import get_logger
 
 logger = get_logger()
 
-# Shared FROM/WHERE for moves that have characteristics + candidate SF evals + known end_time.
-_SQL_MOVES_WITH_CHARS = """
-            FROM games.moves m
-            INNER JOIN games.games g ON g.game_id = m.game_id
-            INNER JOIN games.move_characteristics mc ON mc.move_id = m.move_id
+def _registry_from_sql() -> str:
+    from chess_teacher.pipelines.neural_network.models import GameSplitAssignment
+
+    splits = GameSplitAssignment.get_metadata().qualified_name_sql()
+    base = _sql_moves_with_chars()
+    marker = "            WHERE g.end_time IS NOT NULL"
+    head, where = base.split(marker, 1)
+    return (
+        f"{head}"
+        f"            INNER JOIN {splits} gs\n"
+        "              ON gs.game_id = g.game_id\n"
+        "             AND gs.split_version = :split_version\n"
+        f"{marker}{where}"
+    )
+
+
+def _sql_moves_with_chars() -> str:
+    """FROM/WHERE for moves that have characteristics, candidate evals, and end_time."""
+    from chess_teacher.pipelines.preprocessing.games import Game
+    from chess_teacher.pipelines.preprocessing.moves import Move, MoveCharacteristics
+
+    moves = Move.get_metadata().qualified_name_sql()
+    games = Game.get_metadata().qualified_name_sql()
+    chars = MoveCharacteristics.get_metadata().qualified_name_sql()
+    return f"""
+            FROM {moves} m
+            INNER JOIN {games} g ON g.game_id = m.game_id
+            INNER JOIN {chars} mc ON mc.move_id = m.move_id
             WHERE g.end_time IS NOT NULL
               AND mc.candidate_evaluations IS NOT NULL
 """
@@ -1059,14 +1082,7 @@ class TrainingDataStore:
         """
         flag = require_processed_flag(flag_column)
         sql = f"""
-            FROM games.moves m
-            INNER JOIN games.games g ON g.game_id = m.game_id
-            INNER JOIN games.move_characteristics mc ON mc.move_id = m.move_id
-            INNER JOIN ml.game_split_assignments gs
-              ON gs.game_id = g.game_id
-             AND gs.split_version = :split_version
-            WHERE g.end_time IS NOT NULL
-              AND mc.candidate_evaluations IS NOT NULL
+            {_registry_from_sql()}
               AND gs.bucket = 'train'
               AND gs.{quote_ident(flag)} IS NULL
 """
@@ -1087,15 +1103,8 @@ class TrainingDataStore:
     ) -> tuple[str, dict[str, Any]]:
         """Eligible moves on registry rows for one bucket (no processed-flag filter)."""
         bucket_name = SplitBucket(bucket).value
-        sql = """
-            FROM games.moves m
-            INNER JOIN games.games g ON g.game_id = m.game_id
-            INNER JOIN games.move_characteristics mc ON mc.move_id = m.move_id
-            INNER JOIN ml.game_split_assignments gs
-              ON gs.game_id = g.game_id
-             AND gs.split_version = :split_version
-            WHERE g.end_time IS NOT NULL
-              AND mc.candidate_evaluations IS NOT NULL
+        sql = f"""
+            {_registry_from_sql()}
               AND gs.bucket = :bucket
 """
         sql = _with_extra_where(sql, extra_where)
@@ -1248,7 +1257,7 @@ class TrainingDataStore:
         ``AND (...)``. Default ``None`` leaves production callers unchanged.
         """
         self._ensure_training_tables()
-        sql = f"SELECT COUNT(*) AS n{_SQL_MOVES_WITH_CHARS}"
+        sql = f"SELECT COUNT(*) AS n{_sql_moves_with_chars()}"
         params: dict[str, Any] = {}
         if cutoff is not None:
             sql += " AND g.end_time > :cutoff"
@@ -1286,7 +1295,7 @@ class TrainingDataStore:
         Default ``None`` leaves production callers unchanged.
         """
         self._ensure_training_tables()
-        sql = f"SELECT m.move_id AS move_id, g.end_time AS end_time{_SQL_MOVES_WITH_CHARS}"
+        sql = f"SELECT m.move_id AS move_id, g.end_time AS end_time{_sql_moves_with_chars()}"
         params: dict[str, Any] = {}
         if cutoff is not None:
             sql += " AND g.end_time > :cutoff"
@@ -1316,7 +1325,7 @@ class TrainingDataStore:
             max_end_time = max(r["end_time"] for r in rows if r["end_time"] is not None)
             prefix = [r for r in rows if r["end_time"] is not None and r["end_time"] < max_end_time]
             expand_sql = _with_extra_where(
-                f"SELECT m.move_id AS move_id, g.end_time AS end_time{_SQL_MOVES_WITH_CHARS}"
+                f"SELECT m.move_id AS move_id, g.end_time AS end_time{_sql_moves_with_chars()}"
                 " AND g.end_time = :boundary",
                 extra_where,
             )
@@ -1384,7 +1393,7 @@ class TrainingDataStore:
             boundary_gid = str(rows[-1]["game_id"])
             prefix = [r for r in rows if str(r["game_id"]) != boundary_gid]
             expand_sql = (
-                f"SELECT m.move_id AS move_id, g.game_id AS game_id{_SQL_MOVES_WITH_CHARS} "
+                f"SELECT m.move_id AS move_id, g.game_id AS game_id{_sql_moves_with_chars()} "
                 "AND g.game_id = :boundary_game"
             )
             expand_sql = _with_extra_where(expand_sql, extra_where)
@@ -1466,7 +1475,7 @@ class TrainingDataStore:
             boundary_gid = str(rows[-1]["game_id"])
             prefix = [r for r in rows if str(r["game_id"]) != boundary_gid]
             expand_sql = (
-                f"SELECT m.move_id AS move_id, g.game_id AS game_id{_SQL_MOVES_WITH_CHARS} "
+                f"SELECT m.move_id AS move_id, g.game_id AS game_id{_sql_moves_with_chars()} "
                 "AND g.game_id = :boundary_game"
             )
             expand_sql = _with_extra_where(expand_sql, extra_where)
@@ -1516,7 +1525,7 @@ class TrainingDataStore:
             params["seed_text"] = str(seed)
         else:
             order = "ORDER BY random()"
-        sql = f"SELECT m.move_id AS move_id{_SQL_MOVES_WITH_CHARS} {order} LIMIT :limit"
+        sql = f"SELECT m.move_id AS move_id{_sql_moves_with_chars()} {order} LIMIT :limit"
         rows = self._query_moves_sql(sql, params)
         if not rows:
             return []
@@ -1535,7 +1544,7 @@ class TrainingDataStore:
             chunk = unique[offset : offset + batch_size]
             game_id_list = ", ".join(quote_literal(gid) for gid in chunk)
             sql = (
-                f"SELECT m.move_id AS move_id{_SQL_MOVES_WITH_CHARS} "
+                f"SELECT m.move_id AS move_id{_sql_moves_with_chars()} "
                 f"AND g.game_id IN ({game_id_list}) "
                 "ORDER BY g.end_time ASC, m.game_id ASC, m.move_nr ASC"
             )
@@ -1581,7 +1590,7 @@ class TrainingDataStore:
         account_pred = "g.account_id = " + quote_literal(account_id)
         sql = (
             "SELECT DISTINCT g.game_id AS game_id, g.end_time AS end_time"
-            f"{_SQL_MOVES_WITH_CHARS} AND ({account_pred})"
+            f"{_sql_moves_with_chars()} AND ({account_pred})"
         )
         rows = self._query_moves_sql(sql, {})
         out: dict[str, datetime] = {}
@@ -1602,7 +1611,7 @@ class TrainingDataStore:
         account_pred = "g.account_id = " + quote_literal(account_id)
         sql = (
             "SELECT g.game_id AS game_id, COUNT(*) AS n_moves"
-            f"{_SQL_MOVES_WITH_CHARS} AND ({account_pred}) "
+            f"{_sql_moves_with_chars()} AND ({account_pred}) "
             "GROUP BY g.game_id"
         )
         rows = self._query_moves_sql(sql, {})

@@ -39,5 +39,11 @@ class Game(TableDataClass):
         return "games"
 
     @classmethod
+    def get_metadata(cls):
+        from chess_teacher.utils.table_set import metadata_for
+
+        return metadata_for(cls)
+
+    @classmethod
     def get_id_hash_columns(cls) -> tuple[str, ...]:
         return ("account_id", "platform_game_id")

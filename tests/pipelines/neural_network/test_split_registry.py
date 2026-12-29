@@ -36,7 +36,7 @@ def test_exclude_holdout_sql_contains_version_and_buckets() -> None:
     db = MagicMock()
     registry = SplitRegistry(db, split_version="baseline-v1")
     sql = registry.exclude_holdout_games_sql(game_id_column="g.game_id")
-    assert "ml.game_split_assignments" in sql
+    assert "game_split_assignments" in sql
     assert "'baseline-v1'" in sql
     assert "g.game_id" in sql
     assert "'val'" in sql

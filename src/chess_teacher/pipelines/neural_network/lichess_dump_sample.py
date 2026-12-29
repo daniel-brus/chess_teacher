@@ -67,6 +67,9 @@ class SampledGameRecord:
     moves_san: tuple[str, ...]
     label_side: str
     label_player: str
+    pgn: str
+    initial_seconds: int
+    increment_seconds: int
 
 
 @dataclass(frozen=True)
@@ -203,6 +206,9 @@ class _ParsedGame:
     black_rating: int
     moves_uci: tuple[str, ...]
     moves_san: tuple[str, ...]
+    pgn: str
+    initial_seconds: int
+    increment_seconds: int
 
 
 class _PlayerReservoir:
@@ -264,6 +270,9 @@ def _label_records(
             moves_san=parsed.moves_san,
             label_side=label_side,
             label_player=label_player,
+            pgn=parsed.pgn,
+            initial_seconds=parsed.initial_seconds,
+            increment_seconds=parsed.increment_seconds,
         )
 
 
@@ -297,6 +306,7 @@ def _parse_eligible_game(
         return None
     site = (headers.get("Site") or "").strip()
     game_id = _game_id_from_site(site) or _fallback_game_id(white, black, moves_uci)
+    exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=False)
     return _ParsedGame(
         game_id=game_id,
         site=site,
@@ -307,6 +317,9 @@ def _parse_eligible_game(
         black_rating=black_rating,
         moves_uci=moves_uci,
         moves_san=moves_san,
+        pgn=game.accept(exporter),
+        initial_seconds=time_control[0],
+        increment_seconds=time_control[1],
     )
 
 

@@ -42,10 +42,14 @@ from chess_teacher.utils.logging import get_logger
 logger = get_logger()
 
 # Same eligibility as TrainingDataStore (moves with SF candidate evals + end_time).
-_ELIGIBLE_GAMES_SQL = """
-            FROM games.moves m
-            INNER JOIN games.games g ON g.game_id = m.game_id
-            INNER JOIN games.move_characteristics mc ON mc.move_id = m.move_id
+def _eligible_games_sql() -> str:
+    moves = Move.get_metadata().qualified_name_sql()
+    games = Game.get_metadata().qualified_name_sql()
+    chars = MoveCharacteristics.get_metadata().qualified_name_sql()
+    return f"""
+            FROM {moves} m
+            INNER JOIN {games} g ON g.game_id = m.game_id
+            INNER JOIN {chars} mc ON mc.move_id = m.move_id
             WHERE g.end_time IS NOT NULL
               AND mc.candidate_evaluations IS NOT NULL
 """
@@ -412,7 +416,7 @@ class SplitRegistry:
         ids_sql = ", ".join(quote_literal(aid) for aid in unique)
         where = (
             f"{generate_ident_is_literal('split_version', self.split_version)} "
-            f'AND "game_id" IN (SELECT "game_id" FROM games.games '
+            f'AND "game_id" IN (SELECT "game_id" FROM {Game.get_metadata().qualified_name_sql()} '
             f'WHERE "account_id" IN ({ids_sql}))'
         )
         updated = self.db_client.update_where(
@@ -508,7 +512,7 @@ class SplitRegistry:
         version_lit = quote_literal(self.split_version)
         return f"""NOT EXISTS (
             SELECT 1
-            FROM ml.game_split_assignments gs
+            FROM {GameSplitAssignment.get_metadata().qualified_name_sql()} gs
             WHERE gs.split_version = {version_lit}
               AND gs.game_id = {game_id_column}
               AND gs.bucket IN ('val', 'test')
@@ -521,7 +525,7 @@ class SplitRegistry:
         )
 
     def _eligible_from_sql(self, *, account_id: str | None = None) -> tuple[str, dict[str, object]]:
-        sql = _ELIGIBLE_GAMES_SQL
+        sql = _eligible_games_sql()
         params: dict[str, object] = {}
         if account_id is not None:
             sql += " AND g.account_id = :account_id"
