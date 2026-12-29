@@ -11,7 +11,7 @@ import argparse
 from pathlib import Path
 
 from chess_teacher.bots.dump_baseline_score import score_dump_baseline
-from chess_teacher.pipelines.baseline_dump.job import download_month_dump, run_dump_baseline_job
+from chess_teacher.pipelines.baseline_dump.job import run_dump_baseline_job
 from chess_teacher.pipelines.neural_network.tf_runtime import ensure_tensorflow_logging
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.process_utils import log_script_runtime_context, run_script_main
@@ -34,9 +34,9 @@ def main() -> int:
     parser.add_argument("--arena-games", type=int, default=100)
     args = parser.parse_args()
     log_script_runtime_context(logger=logger, script="rating_band_baseline_job")
-    dump_path = download_month_dump(args.month, args.download_dir)
     results = run_dump_baseline_job(
-        dump_path=dump_path,
+        month=args.month,
+        download_dir=args.download_dir,
         output_dir=args.output_dir,
         speed=args.speed,
         bucket=args.bucket,

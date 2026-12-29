@@ -12,7 +12,8 @@ from chess_teacher.bots.dump_baseline_score import (
     dump_subject_spec,
     parse_dump_subject,
 )
-from chess_teacher.pipelines.baseline_dump.job import download_month_dump
+from chess_teacher.pipelines.baseline_dump.pipeline import build_dump_ingestion_pipeline
+from chess_teacher.pipelines.baseline_dump.pipeline_steps import download_month_dump
 from chess_teacher.pipelines.baseline_dump.tables import (
     DumpAccount,
     DumpGame,
@@ -41,6 +42,25 @@ def test_download_reuses_an_existing_month_file(tmp_path: Path) -> None:
     target = tmp_path / "lichess_db_standard_rated_2026-11.pgn.zst"
     target.write_bytes(b"dump")
     assert download_month_dump("2026-11", tmp_path) == target
+
+
+def test_dump_ingestion_pipeline_downloads_then_writes_raw_games(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "chess_teacher.utils.pipeline_utils.pipeline_base.get_db_client",
+        lambda: MagicMock(),
+    )
+    pipeline = build_dump_ingestion_pipeline(
+        month="2026-11",
+        download_dir=tmp_path,
+        speed="blitz",
+        bucket="1300_1600",
+    )
+    assert [step.name for step in pipeline.steps] == [
+        "DownloadLichessDump",
+        "WriteDumpRawGames",
+    ]
 
 
 def test_dump_preprocess_step_reads_the_dump_tables(monkeypatch: pytest.MonkeyPatch) -> None:
