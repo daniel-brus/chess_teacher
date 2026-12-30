@@ -184,12 +184,12 @@ class LoadRawLogsStep(StorageToTableStep):
             glob_pattern=self.glob_pattern,
         )
         if not keys:
-            self.logger.warning(
+            self.logger.info(
                 f"[{self.name}] No objects found at {self.storage_path} "
                 f"(recursive={self.recursive}, suffix=.{self.LOG_FILE_SUFFIX})."
             )
             context.progress_pop()
-            context.progress_warning("No log files found to load.")
+            context.progress_update("No log files found to load.")
             return
 
         already_loaded = self._already_loaded_source_files(db_client, keys)

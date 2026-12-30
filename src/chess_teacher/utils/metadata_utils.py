@@ -469,7 +469,7 @@ class TableMetadata:
 
         - Required columns (NOT NULL, no default): must be present; error if missing.
           When the frame has rows, required columns must not contain nulls.
-        - Other table columns: may be absent; warning if missing (DB fills NULL/default).
+        - Other table columns: may be absent; logged at INFO if missing (DB fills NULL/default).
         """
         log = log or logger
         table = self.qualified_name_sql()
@@ -487,7 +487,7 @@ class TableMetadata:
         optional = tuple(column.name for column in self.columns if column.name not in required_set)
         missing_optional = [column for column in optional if column not in df_columns]
         if missing_optional:
-            log.warning(
+            log.info(
                 "DataFrame is missing optional columns for %s (nullable and/or DB default): %s.",
                 table,
                 missing_optional,

@@ -45,6 +45,41 @@ def test_coarse_signature_stable_across_uuids() -> None:
     assert "chess_teacher.foo.bar" in a or "foo.bar" in a
 
 
+def test_coarse_signature_uses_level_when_exc_type_missing() -> None:
+    warning = coarse_signature_from_log(
+        {
+            "logger": "chess_teacher.utils.pipeline_utils.pipeline_base",
+            "level": "WARNING",
+            "msg": "[ExtractUserMoves] Source returned no rows.",
+        },
+        source="s3",
+    )
+    error = coarse_signature_from_log(
+        {
+            "logger": "chess_teacher.utils.pipeline_utils.pipeline_base",
+            "level": "error",
+            "msg": "TrainModel timed out",
+        },
+        source="s3",
+    )
+    with_exc = coarse_signature_from_log(
+        {
+            "logger": "chess_teacher.utils.pipeline_utils.pipeline_base",
+            "level": "ERROR",
+            "exc_type": "TimeoutError",
+            "msg": "TrainModel timed out",
+        },
+        source="s3",
+    )
+
+    assert warning == "v1|s3|chess_teacher.utils.pipeline_utils.pipeline_base|WARNING|pipeline_base"
+    assert error == "v1|s3|chess_teacher.utils.pipeline_utils.pipeline_base|ERROR|pipeline_base"
+    assert with_exc == (
+        "v1|s3|chess_teacher.utils.pipeline_utils.pipeline_base|TimeoutError|pipeline_base"
+    )
+    assert warning != error
+
+
 def test_gha_signature() -> None:
     sig = coarse_signature_from_gha(workflow="ci.yml", job="test", step="Run pytest")
     assert sig == "v1|gha|ci.yml|test|Run pytest"

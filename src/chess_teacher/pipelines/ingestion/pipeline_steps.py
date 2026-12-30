@@ -279,12 +279,17 @@ class LoadIngestedFilesToDB(StorageToTableStep):
 
         if not keys:
             folders = ", ".join(ingestion_load_source_folders(self.mode))
-            self.logger.warning(
+            empty_msg = (
                 f"[{self.name}] No objects found for mode={self.mode!r} "
                 f"(folders={folders}, suffix=.{self.file_type.value})."
             )
             context.progress_pop()
-            context.progress_warning("No files found to extract records from.")
+            if self.mode in (PipelineMode.INCREMENTAL, PipelineMode.RETRY):
+                self.logger.info(empty_msg)
+                context.progress_update("No files found to extract records from.")
+            else:
+                self.logger.warning(empty_msg)
+                context.progress_warning("No files found to extract records from.")
             return pl.DataFrame()
 
         file_total = len(keys)
