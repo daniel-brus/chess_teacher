@@ -186,6 +186,14 @@ def test_one_pass_matches_separate_bucket_samples() -> None:
     assert samples[("rapid", BUCKET)].manifest["games_read"] == 13
 
 
+def test_sample_logs_start_and_done(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO"):
+        _sample()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(message.startswith("Dump sample start ") for message in messages)
+    assert any(message.startswith("Dump sample done ") for message in messages)
+
+
 def test_unknown_bucket_and_speed_are_rejected() -> None:
     with pytest.raises(ValueError, match="unknown rating bucket"):
         _sample(bucket="not_a_bucket")

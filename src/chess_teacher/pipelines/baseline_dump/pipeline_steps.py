@@ -24,6 +24,7 @@ from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.files.file_utils import FileType
 from chess_teacher.utils.files.file_writer import FileWriterFactory
 from chess_teacher.utils.general_utils import build_daily_key
+from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.object_storage.base import ObjectStorage
 from chess_teacher.utils.object_storage.factory import get_raw_storage
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext, PipelineStep
@@ -37,6 +38,8 @@ _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 _CONNECT_TIMEOUT_S = 30
 _READ_TIMEOUT_S = 300
+
+logger = get_logger()
 
 
 def dump_chain_key(speed: str, bucket: str) -> str:
@@ -63,12 +66,20 @@ def open_month_dump_text(month: str) -> Iterator[IO[str]]:
     """Stream one monthly dump from Lichess and decompress it without saving the file."""
     validate_dump_month(month)
     url = _LICHESS_DUMP_URL.format(month=month)
+    logger.info("Dump stream start url=%s", url)
     response = requests.get(
         url,
         timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S),
         stream=True,
     )
     response.raise_for_status()
+    content_length = _response_content_length(response)
+    logger.info(
+        "Dump stream connected url=%s status=%s bytes=%s",
+        url,
+        getattr(response, "status_code", "unknown"),
+        content_length if content_length is not None else "unknown",
+    )
     process = subprocess.Popen(
         _zstd_stdin_command(),
         stdin=subprocess.PIPE,
@@ -123,6 +134,19 @@ def _text_wrapper(raw: IO[bytes]) -> IO[str]:
     return io.TextIOWrapper(raw, encoding="utf-8")
 
 
+def _response_content_length(response: object) -> int | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 class StreamSampleDumpStep(PipelineStep):
     """Stream the monthly dump once and write each requested bucket's JSONL."""
 
@@ -143,6 +167,14 @@ class StreamSampleDumpStep(PipelineStep):
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         validate_dump_month(self.month)
         source_name = _LICHESS_DUMP_URL.format(month=self.month)
+        chain_label = ",".join(f"{speed}:{bucket}" for speed, bucket in self.chains)
+        self.logger.info(
+            "[%s] Streaming month=%s chains=%s seed=%s",
+            self.name,
+            self.month,
+            chain_label,
+            self.seed,
+        )
         with open_month_dump_text(self.month) as stream:
             samples = sample_lichess_chains(
                 stream,

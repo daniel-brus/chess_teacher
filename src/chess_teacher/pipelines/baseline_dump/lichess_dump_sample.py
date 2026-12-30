@@ -13,6 +13,7 @@ import hashlib
 import random
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -21,7 +22,12 @@ from typing import IO, Protocol, TextIO, cast
 
 import chess.pgn
 
+from chess_teacher.utils.logging import get_logger
+
 DEFAULT_GAMES_PER_PLAYER_CAP = 40
+DEFAULT_PROGRESS_INTERVAL_S = 30.0
+
+logger = get_logger()
 
 BLITZ_DURATION_MIN = 180
 BLITZ_DURATION_MAX = 480  # exclusive
@@ -167,6 +173,7 @@ def sample_lichess_chains(
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
     source_name: str,
     derive_chain_seeds: bool = True,
+    progress_interval_s: float = DEFAULT_PROGRESS_INTERVAL_S,
 ) -> dict[tuple[str, str], LichessDumpSample]:
     """Sample every requested speed and bucket from one PGN text stream.
 
@@ -193,19 +200,37 @@ def sample_lichess_chains(
         seen.add(key)
         normalized.append(key)
 
-    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {
-        key: {} for key in normalized
-    }
+    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {key: {} for key in normalized}
     rngs = {
         key: random.Random(_chain_seed(seed, key[0], key[1]) if derive_chain_seeds else seed)
         for key in normalized
     }
     games_read = 0
+    games_eligible = 0
+    started_at = time.monotonic()
+    last_progress_at = started_at
+    chain_label = ",".join(f"{speed}:{bucket}" for speed, bucket in normalized)
+    logger.info(
+        "Dump sample start source=%s chains=%s seed=%s cap=%s",
+        source_name,
+        chain_label,
+        seed,
+        games_per_player_cap,
+    )
     for game in _iter_pgn_games(stream):
         games_read += 1
         parsed = _parse_eligible_game(game, requested_speed=None)
         if parsed is None:
+            last_progress_at = _maybe_log_sample_progress(
+                games_read=games_read,
+                games_eligible=games_eligible,
+                reservoirs=reservoirs,
+                started_at=started_at,
+                last_progress_at=last_progress_at,
+                progress_interval_s=progress_interval_s,
+            )
             continue
+        games_eligible += 1
         for speed, bucket in normalized:
             if parsed.speed != speed:
                 continue
@@ -222,6 +247,25 @@ def sample_lichess_chains(
                     reservoir = _PlayerReservoir(games_per_player_cap, rng)
                     chain_reservoirs[record.label_player] = reservoir
                 reservoir.offer(record)
+        last_progress_at = _maybe_log_sample_progress(
+            games_read=games_read,
+            games_eligible=games_eligible,
+            reservoirs=reservoirs,
+            started_at=started_at,
+            last_progress_at=last_progress_at,
+            progress_interval_s=progress_interval_s,
+        )
+
+    elapsed_s = max(time.monotonic() - started_at, 1e-6)
+    logger.info(
+        "Dump sample done source=%s games_read=%s eligible=%s elapsed_s=%.1f rate=%.0f/s %s",
+        source_name,
+        games_read,
+        games_eligible,
+        elapsed_s,
+        games_read / elapsed_s,
+        _format_chain_progress(reservoirs),
+    )
 
     samples: dict[tuple[str, str], LichessDumpSample] = {}
     for speed, bucket in normalized:
@@ -248,6 +292,44 @@ def sample_lichess_chains(
             },
         )
     return samples
+
+
+def _progress_due(last_progress_at: float, progress_interval_s: float) -> bool:
+    return progress_interval_s > 0 and (time.monotonic() - last_progress_at) >= progress_interval_s
+
+
+def _format_chain_progress(
+    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+) -> str:
+    parts: list[str] = []
+    for speed, bucket in reservoirs:
+        players = reservoirs[(speed, bucket)]
+        records = sum(len(reservoir.items) for reservoir in players.values())
+        parts.append(f"{speed}:{bucket} players={len(players)} records={records}")
+    return " ".join(parts)
+
+
+def _maybe_log_sample_progress(
+    *,
+    games_read: int,
+    games_eligible: int,
+    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+    started_at: float,
+    last_progress_at: float,
+    progress_interval_s: float,
+) -> float:
+    if not _progress_due(last_progress_at, progress_interval_s):
+        return last_progress_at
+    elapsed_s = max(time.monotonic() - started_at, 1e-6)
+    logger.info(
+        "Dump sample progress games_read=%s eligible=%s elapsed_s=%.1f rate=%.0f/s %s",
+        games_read,
+        games_eligible,
+        elapsed_s,
+        games_read / elapsed_s,
+        _format_chain_progress(reservoirs),
+    )
+    return time.monotonic()
 
 
 def _chain_seed(seed: int, speed: str, bucket: str) -> int:

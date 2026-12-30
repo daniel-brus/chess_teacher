@@ -24,7 +24,9 @@ logger = get_logger()
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--month", required=True, help="Stream and sample this YYYY-MM Lichess dump")
+    parser.add_argument(
+        "--month", required=True, help="Stream and sample this YYYY-MM Lichess dump"
+    )
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--speed", choices=("blitz", "rapid"), default=None)
     parser.add_argument("--bucket", default=None)
@@ -35,6 +37,14 @@ def main() -> int:
     parser.add_argument("--arena-games", type=int, default=100)
     args = parser.parse_args()
     log_script_runtime_context(logger=logger, script="rating_band_baseline_job")
+    logger.info(
+        "rating_band_baseline_job month=%s speed=%s bucket=%s sample_only=%s skip_score=%s",
+        args.month,
+        args.speed,
+        args.bucket,
+        args.sample_only,
+        args.skip_score,
+    )
     results = run_dump_baseline_job(
         month=args.month,
         output_dir=args.output_dir,
