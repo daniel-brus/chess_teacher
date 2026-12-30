@@ -3,6 +3,8 @@
 Run::
 
     python scripts/ops/rating_band_baseline_job.py --month 2026-11 --output-dir storage/rating-baselines
+
+The monthly dump is streamed and sampled in one pass. The compressed file is not saved.
 """
 
 from __future__ import annotations
@@ -22,8 +24,7 @@ logger = get_logger()
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--month", required=True, help="Download this YYYY-MM Lichess dump")
-    parser.add_argument("--download-dir", type=Path, default=Path("storage/lichess-dumps"))
+    parser.add_argument("--month", required=True, help="Stream and sample this YYYY-MM Lichess dump")
     parser.add_argument("--output-dir", required=True, type=Path)
     parser.add_argument("--speed", choices=("blitz", "rapid"), default=None)
     parser.add_argument("--bucket", default=None)
@@ -36,7 +37,6 @@ def main() -> int:
     log_script_runtime_context(logger=logger, script="rating_band_baseline_job")
     results = run_dump_baseline_job(
         month=args.month,
-        download_dir=args.download_dir,
         output_dir=args.output_dir,
         speed=args.speed,
         bucket=args.bucket,

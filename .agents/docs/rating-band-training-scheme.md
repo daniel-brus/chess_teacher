@@ -92,7 +92,7 @@ Baseline training is a long unscheduled job, started by hand, in the same style 
 The job must:
 
 - Build or refresh the 14 baselines, or a named subset.
-- Run a dump ingestion pipeline: download the monthly Lichess dump, write the sampled games as JSONL into the ingested folder, then load them with the existing ingestion load step into `baseline_dump.raw_games`. The job does not take a local dump path.
+- Run a dump ingestion pipeline: stream the monthly Lichess dump, sample every requested bucket in that one pass, write the sampled games as JSONL into the ingested folder, then load them with the existing ingestion load step into `baseline_dump.raw_games`. The compressed dump is not saved. The job does not take a local dump path.
 - Convert ratings, filter, and cap per player inside that ingestion pipeline.
 - Preprocess those games with the existing pipeline steps, pointed at the dump row classes.
 - Train each bucket with the existing training steps and dump settings: a larger move batch, more epochs, and a cold start. Buckets train one after another, because the app allows only one neural fit at a time.

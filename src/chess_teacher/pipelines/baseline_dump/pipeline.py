@@ -1,16 +1,16 @@
-"""Rating-band baseline pipelines: ingest the dump, then preprocess and train."""
+"""Rating-band baseline pipelines: stream-sample the dump, then preprocess and train."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from chess_teacher.pipelines.baseline_dump.ingest import bucket_username
+from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, ensure_dump_account
 from chess_teacher.pipelines.baseline_dump.pipeline_steps import (
-    DUMP_ACCOUNT_EXTRA,
-    DUMP_GAME_COUNT_EXTRA,
-    DownloadLichessDumpStep,
-    WriteDumpIngestFilesStep,
+    DUMP_SAMPLES_EXTRA,
+    StreamSampleDumpStep,
+    dump_chain_key,
 )
 from chess_teacher.pipelines.baseline_dump.tables import (
     DumpAccount,
@@ -47,26 +47,32 @@ class DumpBucketResult:
     model: DumpBucketBaseline | None
 
 
-def build_dump_ingestion_pipeline(
+def build_dump_sample_pipeline(
     *,
     month: str,
-    download_dir: Path,
-    speed: str,
-    bucket: str,
+    chains: Sequence[tuple[str, str]],
     seed: int = 0,
 ) -> Pipeline:
-    """Download the monthly dump, then write this bucket's raw games."""
+    """Stream the monthly dump once and write sampled JSONL for each chain."""
+    return Pipeline(
+        name=f"dump_sample_{month}",
+        user_id=f"dump:{month}",
+        steps=[StreamSampleDumpStep(month=month, chains=chains, seed=seed)],
+        lock_timeout_hours=_DUMP_LOCK_HOURS,
+    )
+
+
+def build_dump_load_pipeline(*, speed: str, bucket: str) -> Pipeline:
+    """Load one bucket's sampled JSONL into the dump raw-game table."""
     account = DumpAccount.from_username_and_platform(
         bucket_username(speed, bucket),
         AccountPlatform.LICHESS,
     )
     return Pipeline(
-        name=f"dump_ingestion_{speed}_{bucket}",
+        name=f"dump_load_{speed}_{bucket}",
         user_id=f"dump:{speed}:{bucket}",
         account_id=account.account_id,
         steps=[
-            DownloadLichessDumpStep(month=month, download_dir=download_dir),
-            WriteDumpIngestFilesStep(speed=speed, bucket=bucket, seed=seed),
             LoadIngestedFilesToDB(
                 accounts_class=DumpAccount,
                 raw_games_class=DumpRawGame,
@@ -76,53 +82,40 @@ def build_dump_ingestion_pipeline(
     )
 
 
-def run_dump_ingestion_pipeline(
+def run_dump_sample_pipeline(
     *,
     month: str,
-    download_dir: Path,
-    speed: str,
-    bucket: str,
+    chains: Sequence[tuple[str, str]],
     seed: int = 0,
 ) -> tuple[PipelineRunResult, PipelineContext]:
-    """Download the monthly dump and write this bucket's raw games."""
-    pipeline = build_dump_ingestion_pipeline(
-        month=month,
-        download_dir=download_dir,
-        speed=speed,
-        bucket=bucket,
-        seed=seed,
-    )
+    """Stream-sample every requested chain and stage the JSONL files."""
+    pipeline = build_dump_sample_pipeline(month=month, chains=chains, seed=seed)
     return pipeline.run(), pipeline.context
+
+
+def sample_chain_games(context: PipelineContext, *, speed: str, bucket: str) -> int:
+    raw = context.extras.get(DUMP_SAMPLES_EXTRA)
+    if not isinstance(raw, dict):
+        raise ValueError("dump sample results are missing")
+    item = raw.get(dump_chain_key(speed, bucket))
+    if not isinstance(item, dict):
+        raise ValueError(f"dump sample missing for {speed} {bucket}")
+    return int(item.get("games") or 0)
 
 
 def run_dump_bucket_pipeline(
     db_client: DatabaseClient,
     *,
-    month: str,
-    download_dir: Path,
     speed: str,
     bucket: str,
+    games: int,
     output_dir: Path,
-    seed: int = 0,
     max_rounds: int = 10_000,
     preprocess: bool = True,
     train: bool = True,
 ) -> DumpBucketResult:
-    """Ingest one bucket, preprocess it, and train until the dump queue is empty."""
-    ingested, context = run_dump_ingestion_pipeline(
-        month=month,
-        download_dir=download_dir,
-        speed=speed,
-        bucket=bucket,
-        seed=seed,
-    )
-    if ingested.result != PipelineResult.SUCCESS:
-        raise RuntimeError(
-            f"dump ingestion failed for {speed} {bucket}: {', '.join(ingested.error_messages)}"
-        )
-    games = int(context.extras.get(DUMP_GAME_COUNT_EXTRA) or 0)
-    account = context.extras.get(DUMP_ACCOUNT_EXTRA)
-    if games == 0 or not isinstance(account, DumpAccount):
+    """Load one already sampled bucket, preprocess it, and train until the queue is empty."""
+    if games == 0:
         logger.info("Dump sample speed=%s bucket=%s games=0", speed, bucket)
         return DumpBucketResult(
             speed=speed,
@@ -131,6 +124,12 @@ def run_dump_bucket_pipeline(
             games=0,
             rounds=0,
             model=None,
+        )
+    account = ensure_dump_account(db_client, speed=speed, bucket=bucket)
+    loaded = build_dump_load_pipeline(speed=speed, bucket=bucket).run()
+    if loaded.result != PipelineResult.SUCCESS:
+        raise RuntimeError(
+            f"dump load failed for {speed} {bucket}: {', '.join(loaded.error_messages)}"
         )
     if preprocess:
         run_preprocessing_pipeline(

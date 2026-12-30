@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -12,8 +14,15 @@ from chess_teacher.bots.dump_baseline_score import (
     dump_subject_spec,
     parse_dump_subject,
 )
-from chess_teacher.pipelines.baseline_dump.pipeline import build_dump_ingestion_pipeline
-from chess_teacher.pipelines.baseline_dump.pipeline_steps import download_month_dump
+from chess_teacher.pipelines.baseline_dump.pipeline import (
+    build_dump_load_pipeline,
+    build_dump_sample_pipeline,
+)
+from chess_teacher.pipelines.baseline_dump.pipeline_steps import (
+    StreamSampleDumpStep,
+    open_month_dump_text,
+    validate_dump_month,
+)
 from chess_teacher.pipelines.baseline_dump.tables import (
     DumpAccount,
     DumpGame,
@@ -36,19 +45,13 @@ from chess_teacher.utils.chess_utils.rating_bands import bucket_arena_rating
 from chess_teacher.utils.pipeline_utils.transformations import JoinWithTableTransformation
 
 
-def test_download_rejects_a_bad_month(tmp_path: Path) -> None:
+def test_stream_rejects_a_bad_month() -> None:
     with pytest.raises(ValueError, match="YYYY-MM"):
-        download_month_dump("2026/11", tmp_path)
+        validate_dump_month("2026/11")
 
 
-def test_download_reuses_an_existing_month_file(tmp_path: Path) -> None:
-    target = tmp_path / "lichess_db_standard_rated_2026-11.pgn.zst"
-    target.write_bytes(b"dump")
-    assert download_month_dump("2026-11", tmp_path) == target
-
-
-def test_dump_ingestion_pipeline_downloads_then_writes_raw_games(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_dump_sample_pipeline_streams_then_loads_raw_games(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
         "chess_teacher.utils.pipeline_utils.pipeline_base.get_db_client",
@@ -58,21 +61,70 @@ def test_dump_ingestion_pipeline_downloads_then_writes_raw_games(
         "chess_teacher.utils.pipeline_utils.transformations.get_db_client",
         lambda: MagicMock(),
     )
-    pipeline = build_dump_ingestion_pipeline(
+    sample = build_dump_sample_pipeline(
         month="2026-11",
-        download_dir=tmp_path,
-        speed="blitz",
-        bucket="1300_1600",
+        chains=(("blitz", "1300_1600"), ("rapid", "1600_1900")),
     )
-    assert [step.name for step in pipeline.steps] == [
-        "DownloadLichessDump",
-        "WriteDumpIngestFiles",
-        "LoadIngestedFilesToDB",
-    ]
-    load = pipeline.steps[2]
-    assert isinstance(load, LoadIngestedFilesToDB)
-    assert load.table_metadata.schema_name == "baseline_dump"
-    assert load.table_metadata.table_name == "raw_games"
+    assert [step.name for step in sample.steps] == ["StreamSampleDump"]
+    load = build_dump_load_pipeline(speed="blitz", bucket="1300_1600")
+    assert [step.name for step in load.steps] == ["LoadIngestedFilesToDB"]
+    load_step = load.steps[0]
+    assert isinstance(load_step, LoadIngestedFilesToDB)
+    assert load_step.table_metadata.schema_name == "baseline_dump"
+    assert load_step.table_metadata.table_name == "raw_games"
+
+
+def test_month_dump_stream_decompresses_without_saving_a_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("zstd") is None:
+        pytest.skip("zstd is required to stream a .zst dump")
+    source = Path(__file__).parent / "neural_network" / "fixtures" / "lichess_dump_sample.pgn"
+    compressed = tmp_path / "sample.pgn.zst"
+    subprocess.run(["zstd", "-q", "-o", str(compressed), str(source)], check=True)
+    payload = compressed.read_bytes()
+
+    class _Response:
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int):
+            del chunk_size
+            yield payload
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "chess_teacher.pipelines.baseline_dump.pipeline_steps.requests.get",
+        lambda *args, **kwargs: _Response(),
+    )
+    with open_month_dump_text("2026-11") as stream:
+        text = stream.read()
+    assert "keepboth" in text
+    assert list(tmp_path.glob("*.pgn")) == []
+
+
+def test_failed_stream_writes_no_sample_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    storage = MagicMock()
+
+    def _boom(month: str):
+        del month
+        raise RuntimeError("stream failed")
+
+    monkeypatch.setattr(
+        "chess_teacher.pipelines.baseline_dump.pipeline_steps.open_month_dump_text",
+        _boom,
+    )
+    step = StreamSampleDumpStep(
+        month="2026-11",
+        chains=(("blitz", "1300_1600"),),
+        storage=storage,
+    )
+    with pytest.raises(RuntimeError, match="stream failed"):
+        step.run(MagicMock(), MagicMock())
+    storage.write_text_atomic.assert_not_called()
+    storage.delete_keys.assert_not_called()
 
 
 def test_dump_preprocess_step_reads_the_dump_tables(monkeypatch: pytest.MonkeyPatch) -> None:

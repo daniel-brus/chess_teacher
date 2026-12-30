@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 # Install Stockfish (Debian package installs to /usr/games/stockfish).
-RUN apt-get update && apt-get install -y stockfish && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y stockfish zstd && rm -rf /var/lib/apt/lists/*
 ENV STOCKFISH_PATH=/usr/games/stockfish
 
 WORKDIR /app

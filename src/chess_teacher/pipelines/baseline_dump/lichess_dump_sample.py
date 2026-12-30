@@ -1,7 +1,7 @@
-"""Sample rated Lichess dump games for one rating-band baseline.
+"""Sample rated Lichess dump games for rating-band baselines.
 
-Reads a local PGN or ``.pgn.zst`` path. Does not download dumps, convert
-ratings itself, or touch live training or play.
+Reads a PGN text stream, or a local PGN / ``.pgn.zst`` path. Does not download
+dumps, convert ratings itself, or touch live training or play.
 
 Speed uses Lichess estimated duration ``initial + 40 * increment``:
 blitz if ``180 <= duration < 480``, rapid if ``480 <= duration < 1500``.
@@ -9,10 +9,11 @@ blitz if ``180 <= duration < 480``, rapid if ``480 <= duration < 1500``.
 
 from __future__ import annotations
 
+import hashlib
 import random
 import shutil
 import subprocess
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -143,56 +144,115 @@ def sample_lichess_dump(
     ``convert_rating(lichess_rating, speed)`` must return a Chess.com-scale
     rating. Sampling is deterministic for a given file, seed, and filters.
     """
-    if speed not in BASELINE_SPEEDS:
-        raise ValueError(f"speed must be 'blitz' or 'rapid', got {speed!r}")
-    if bucket not in RATING_BUCKET_BOUNDS:
-        known = ", ".join(RATING_BUCKET_BOUNDS)
-        raise ValueError(f"unknown rating bucket {bucket!r}; expected one of: {known}")
+    path = Path(source_path)
+    with _open_pgn_text(path) as stream:
+        samples = sample_lichess_chains(
+            stream,
+            chains=((speed, bucket),),
+            convert_rating=convert_rating,
+            seed=seed,
+            games_per_player_cap=games_per_player_cap,
+            source_name=str(path),
+            derive_chain_seeds=False,
+        )
+    return samples[(speed, bucket)]
+
+
+def sample_lichess_chains(
+    stream: IO[str],
+    *,
+    chains: Sequence[tuple[str, str]],
+    convert_rating: ConvertRating | RatingConverter,
+    seed: int,
+    games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    source_name: str,
+    derive_chain_seeds: bool = True,
+) -> dict[tuple[str, str], LichessDumpSample]:
+    """Sample every requested speed and bucket from one PGN text stream.
+
+    The stream is read once. Each chain keeps its own per-player reservoirs, so
+    one monthly pass can fill every requested baseline. A chain seed is derived
+    from ``seed``, speed, and bucket unless ``derive_chain_seeds`` is false.
+    """
+    if not chains:
+        raise ValueError("at least one speed and bucket chain is required")
     if games_per_player_cap < 1:
         raise ValueError("games_per_player_cap must be >= 1")
 
-    path = Path(source_path)
-    rng = random.Random(seed)
-    reservoirs: dict[str, _PlayerReservoir] = {}
-    games_read = 0
+    normalized: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for speed, bucket in chains:
+        if speed not in BASELINE_SPEEDS:
+            raise ValueError(f"speed must be 'blitz' or 'rapid', got {speed!r}")
+        if bucket not in RATING_BUCKET_BOUNDS:
+            known = ", ".join(RATING_BUCKET_BOUNDS)
+            raise ValueError(f"unknown rating bucket {bucket!r}; expected one of: {known}")
+        key = (speed, bucket)
+        if key in seen:
+            raise ValueError(f"duplicate dump chain {speed} {bucket}")
+        seen.add(key)
+        normalized.append(key)
 
-    with _open_pgn_text(path) as stream:
-        for game in _iter_pgn_games(stream):
-            games_read += 1
-            parsed = _parse_eligible_game(game, requested_speed=speed)
-            if parsed is None:
+    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {
+        key: {} for key in normalized
+    }
+    rngs = {
+        key: random.Random(_chain_seed(seed, key[0], key[1]) if derive_chain_seeds else seed)
+        for key in normalized
+    }
+    games_read = 0
+    for game in _iter_pgn_games(stream):
+        games_read += 1
+        parsed = _parse_eligible_game(game, requested_speed=None)
+        if parsed is None:
+            continue
+        for speed, bucket in normalized:
+            if parsed.speed != speed:
                 continue
+            chain_reservoirs = reservoirs[(speed, bucket)]
+            rng = rngs[(speed, bucket)]
             for record in _label_records(
                 parsed,
                 speed=speed,
                 bucket=bucket,
                 convert_rating=convert_rating,
             ):
-                reservoir = reservoirs.get(record.label_player)
+                reservoir = chain_reservoirs.get(record.label_player)
                 if reservoir is None:
                     reservoir = _PlayerReservoir(games_per_player_cap, rng)
-                    reservoirs[record.label_player] = reservoir
+                    chain_reservoirs[record.label_player] = reservoir
                 reservoir.offer(record)
 
-    records = _flatten_reservoirs(reservoirs)
-    per_player_counts = {
-        player: len(reservoirs[player].items)
-        for player in sorted(reservoirs)
-        if reservoirs[player].items
-    }
-    kept_game_ids = {record.game_id for record in records}
-    manifest: dict[str, object] = {
-        "source_path": str(path),
-        "seed": seed,
-        "speed": speed,
-        "bucket": bucket,
-        "games_read": games_read,
-        "games_kept": len(kept_game_ids),
-        "players_kept": len(per_player_counts),
-        "per_player_counts": per_player_counts,
-        "games_per_player_cap": games_per_player_cap,
-    }
-    return LichessDumpSample(records=records, manifest=manifest)
+    samples: dict[tuple[str, str], LichessDumpSample] = {}
+    for speed, bucket in normalized:
+        chain_reservoirs = reservoirs[(speed, bucket)]
+        records = _flatten_reservoirs(chain_reservoirs)
+        per_player_counts = {
+            player: len(chain_reservoirs[player].items)
+            for player in sorted(chain_reservoirs)
+            if chain_reservoirs[player].items
+        }
+        kept_game_ids = {record.game_id for record in records}
+        samples[(speed, bucket)] = LichessDumpSample(
+            records=records,
+            manifest={
+                "source_path": source_name,
+                "seed": seed,
+                "speed": speed,
+                "bucket": bucket,
+                "games_read": games_read,
+                "games_kept": len(kept_game_ids),
+                "players_kept": len(per_player_counts),
+                "per_player_counts": per_player_counts,
+                "games_per_player_cap": games_per_player_cap,
+            },
+        )
+    return samples
+
+
+def _chain_seed(seed: int, speed: str, bucket: str) -> int:
+    digest = hashlib.sha256(f"{seed}:{speed}:{bucket}".encode()).digest()
+    return int.from_bytes(digest[:8], "big")
 
 
 @dataclass
@@ -279,7 +339,7 @@ def _label_records(
 def _parse_eligible_game(
     game: chess.pgn.Game,
     *,
-    requested_speed: str,
+    requested_speed: str | None,
 ) -> _ParsedGame | None:
     headers = game.headers
     if not _is_rated_standard(headers):
@@ -291,7 +351,7 @@ def _parse_eligible_game(
         return None
     duration = estimated_duration_seconds(*time_control)
     speed = lichess_speed_from_duration(duration)
-    if speed != requested_speed:
+    if speed is None or (requested_speed is not None and speed != requested_speed):
         return None
     white_rating = _parse_elo(headers.get("WhiteElo"))
     black_rating = _parse_elo(headers.get("BlackElo"))

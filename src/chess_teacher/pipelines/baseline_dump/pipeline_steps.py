@@ -1,9 +1,15 @@
-"""Dump ingestion steps: download the monthly file, then stage sampled games."""
+"""Dump ingestion steps: stream-sample the monthly file, then load raw games."""
 
 from __future__ import annotations
 
+import io
 import re
-from pathlib import Path
+import shutil
+import subprocess
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import IO
 from uuid import uuid4
 
 import requests
@@ -12,7 +18,7 @@ from chess_teacher.pipelines.baseline_dump.ingest import (
     ensure_dump_account,
     lichess_record_from_sample,
 )
-from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import sample_lichess_dump
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import sample_lichess_chains
 from chess_teacher.utils.chess_utils.rating_bands import convert_lichess_rating
 from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.files.file_utils import FileType
@@ -22,100 +28,178 @@ from chess_teacher.utils.object_storage.base import ObjectStorage
 from chess_teacher.utils.object_storage.factory import get_raw_storage
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext, PipelineStep
 
-DUMP_PATH_EXTRA = "dump_path"
-DUMP_ACCOUNT_EXTRA = "dump_account"
-DUMP_GAME_COUNT_EXTRA = "dump_game_count"
+DUMP_SAMPLES_EXTRA = "dump_samples"
 
 _LICHESS_DUMP_URL = (
     "https://database.lichess.org/standard/lichess_db_standard_rated_{month}.pgn.zst"
 )
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+_DOWNLOAD_CHUNK_BYTES = 1024 * 1024
+_CONNECT_TIMEOUT_S = 30
+_READ_TIMEOUT_S = 300
 
 
-def download_month_dump(month: str, download_dir: Path) -> Path:
-    """Download one monthly Lichess rated dump, or reuse a file already saved."""
+def dump_chain_key(speed: str, bucket: str) -> str:
+    return f"{speed}:{bucket}"
+
+
+def validate_dump_month(month: str) -> None:
     if _MONTH_RE.fullmatch(month) is None:
         raise ValueError("month must look like YYYY-MM")
-    download_dir.mkdir(parents=True, exist_ok=True)
-    target = download_dir / f"lichess_db_standard_rated_{month}.pgn.zst"
-    if not target.is_file():
-        url = _LICHESS_DUMP_URL.format(month=month)
-        response = requests.get(url, timeout=120, stream=True)
-        response.raise_for_status()
-        with target.open("wb") as handle:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
+
+
+def _zstd_stdin_command() -> list[str]:
+    zstd = shutil.which("zstd")
+    if zstd is not None:
+        return [zstd, "-dc"]
+    pzstd = shutil.which("pzstd")
+    if pzstd is not None:
+        return [pzstd, "-dc"]
+    raise FileNotFoundError("zstd or pzstd is required to read a .zst dump")
+
+
+@contextmanager
+def open_month_dump_text(month: str) -> Iterator[IO[str]]:
+    """Stream one monthly dump from Lichess and decompress it without saving the file."""
+    validate_dump_month(month)
+    url = _LICHESS_DUMP_URL.format(month=month)
+    response = requests.get(
+        url,
+        timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S),
+        stream=True,
+    )
+    response.raise_for_status()
+    process = subprocess.Popen(
+        _zstd_stdin_command(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=False,
+    )
+    stdin = process.stdin
+    stdout = process.stdout
+    if stdin is None or stdout is None:
+        process.kill()
+        response.close()
+        raise RuntimeError("failed to open zstd pipes")
+
+    pump_error: list[BaseException] = []
+
+    def _pump() -> None:
+        try:
+            for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES):
                 if chunk:
-                    handle.write(chunk)
-    return target
+                    stdin.write(chunk)
+        except BaseException as exc:
+            pump_error.append(exc)
+        finally:
+            try:
+                stdin.close()
+            except OSError:
+                pass
+
+    pump = threading.Thread(target=_pump, name="lichess-dump-pump", daemon=True)
+    pump.start()
+    text_stdout = _text_wrapper(stdout)
+    try:
+        yield text_stdout
+    finally:
+        text_stdout.close()
+        pump.join()
+        stderr_text = ""
+        if process.stderr is not None:
+            stderr_text = process.stderr.read().decode("utf-8", errors="replace")
+            process.stderr.close()
+        return_code = process.wait()
+        response.close()
+        if pump_error:
+            raise RuntimeError(f"failed to stream {url}") from pump_error[0]
+        if return_code != 0:
+            detail = stderr_text.strip() or f"exit {return_code}"
+            raise RuntimeError(f"failed to decompress {url}: {detail}")
 
 
-class DownloadLichessDumpStep(PipelineStep):
-    """Download the monthly dump, or reuse the file already on disk."""
-
-    def __init__(self, *, month: str, download_dir: Path) -> None:
-        super().__init__(name="DownloadLichessDump")
-        self.month = month
-        self.download_dir = download_dir
-
-    def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
-        del db_client
-        path = download_month_dump(self.month, self.download_dir)
-        context.extras[DUMP_PATH_EXTRA] = path
-        self.logger.info("[%s] Dump ready path=%s", self.name, path)
+def _text_wrapper(raw: IO[bytes]) -> IO[str]:
+    return io.TextIOWrapper(raw, encoding="utf-8")
 
 
-class WriteDumpIngestFilesStep(PipelineStep):
-    """Sample one bucket and write Lichess JSONL into the ingested folder."""
+class StreamSampleDumpStep(PipelineStep):
+    """Stream the monthly dump once and write each requested bucket's JSONL."""
 
     def __init__(
         self,
         *,
-        speed: str,
-        bucket: str,
+        month: str,
+        chains: Sequence[tuple[str, str]],
         seed: int = 0,
         storage: ObjectStorage | None = None,
     ) -> None:
-        super().__init__(name="WriteDumpIngestFiles")
-        self.speed = speed
-        self.bucket = bucket
+        super().__init__(name="StreamSampleDump")
+        self.month = month
+        self.chains = tuple(chains)
         self.seed = seed
         self._storage = storage
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
-        dump_path = context.extras.get(DUMP_PATH_EXTRA)
-        if not isinstance(dump_path, Path):
-            raise ValueError("WriteDumpIngestFiles requires a downloaded dump path")
-        sample = sample_lichess_dump(
-            dump_path,
-            speed=self.speed,
-            bucket=self.bucket,
-            convert_rating=lambda rating, game_speed: round(
-                convert_lichess_rating(rating, game_speed)
-            ),
-            seed=self.seed,
-        )
-        context.extras[DUMP_GAME_COUNT_EXTRA] = len(sample.records)
-        account = ensure_dump_account(db_client, speed=self.speed, bucket=self.bucket)
-        if not sample.records:
-            self.logger.info(
-                "[%s] No sampled games speed=%s bucket=%s",
-                self.name,
-                self.speed,
-                self.bucket,
+        validate_dump_month(self.month)
+        source_name = _LICHESS_DUMP_URL.format(month=self.month)
+        with open_month_dump_text(self.month) as stream:
+            samples = sample_lichess_chains(
+                stream,
+                chains=self.chains,
+                convert_rating=lambda rating, game_speed: round(
+                    convert_lichess_rating(rating, game_speed)
+                ),
+                seed=self.seed,
+                source_name=source_name,
             )
-            return
-        context.extras[DUMP_ACCOUNT_EXTRA] = account
+
         storage = self._storage if self._storage is not None else get_raw_storage()
-        prefix = build_daily_key(ObjectStorage.resolve_key("ingested", account.account_id))
-        output_key = ObjectStorage.resolve_key(prefix, f"Lichess_{uuid4().hex}.jsonl")
-        records = [lichess_record_from_sample(record) for record in sample.records]
-        FileWriterFactory.get_writer(FileType.JSONL, logger=self.logger).write(
-            records, output_key, storage
-        )
-        self.logger.info(
-            "[%s] Wrote games=%s account=%s key=%s",
-            self.name,
-            len(records),
-            account.account_id,
-            output_key,
-        )
+        written: list[str] = []
+        results: dict[str, dict[str, object]] = {}
+        try:
+            for speed, bucket in self.chains:
+                sample = samples[(speed, bucket)]
+                key = dump_chain_key(speed, bucket)
+                if not sample.records:
+                    self.logger.info(
+                        "[%s] No sampled games speed=%s bucket=%s",
+                        self.name,
+                        speed,
+                        bucket,
+                    )
+                    results[key] = {
+                        "speed": speed,
+                        "bucket": bucket,
+                        "games": 0,
+                        "account_id": "",
+                        "key": "",
+                    }
+                    continue
+                account = ensure_dump_account(db_client, speed=speed, bucket=bucket)
+                prefix = build_daily_key(ObjectStorage.resolve_key("ingested", account.account_id))
+                output_key = ObjectStorage.resolve_key(prefix, f"Lichess_{uuid4().hex}.jsonl")
+                records = [lichess_record_from_sample(record) for record in sample.records]
+                FileWriterFactory.get_writer(FileType.JSONL, logger=self.logger).write(
+                    records, output_key, storage
+                )
+                written.append(output_key)
+                results[key] = {
+                    "speed": speed,
+                    "bucket": bucket,
+                    "games": len(sample.records),
+                    "account_id": account.account_id,
+                    "key": output_key,
+                }
+                self.logger.info(
+                    "[%s] Wrote games=%s account=%s key=%s",
+                    self.name,
+                    len(records),
+                    account.account_id,
+                    output_key,
+                )
+        except Exception:
+            if written:
+                storage.delete_keys(written, missing_ok=True)
+            raise
+        context.extras[DUMP_SAMPLES_EXTRA] = results
