@@ -33,7 +33,9 @@ def load_job_template(path: Path) -> str:
 
 def render_script_args_yaml(script_args: list[str]) -> str:
     """Render container args as a YAML flow-style list for template substitution."""
-    rendered = yaml.dump(script_args, default_flow_style=True).strip()
+    # Keep the flow list on one line. Default width wraps long args such as
+    # `--bucket 1300_1600`, and a wrapped comment substitution breaks the Job YAML.
+    rendered = yaml.dump(script_args, default_flow_style=True, width=10_000).strip()
     return rendered or "[]"
 
 
