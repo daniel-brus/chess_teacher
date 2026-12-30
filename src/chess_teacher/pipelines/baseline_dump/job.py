@@ -7,15 +7,17 @@ from pathlib import Path
 from chess_teacher.pipelines.baseline_dump.pipeline import (
     DumpBucketResult,
     run_dump_bucket_pipeline,
+    run_dump_sample_pipeline,
+    sample_chain_games,
 )
 from chess_teacher.utils.chess_utils.rating_bands import BASELINE_SPEEDS, RATING_BUCKETS
 from chess_teacher.utils.db.client import get_db_client
+from chess_teacher.utils.pipeline_utils.pipeline_helpers import PipelineResult
 
 
 def run_dump_baseline_job(
     *,
     month: str,
-    download_dir: Path,
     output_dir: Path,
     speed: str | None = None,
     bucket: str | None = None,
@@ -33,18 +35,21 @@ def run_dump_baseline_job(
         chains = [chain for chain in chains if chain[0] == speed]
     if bucket is not None:
         chains = [chain for chain in chains if chain[1] == bucket]
+    sampled, context = run_dump_sample_pipeline(month=month, chains=chains, seed=seed)
+    if sampled.result != PipelineResult.SUCCESS:
+        raise RuntimeError(
+            f"dump sampling failed for {month}: {', '.join(sampled.error_messages)}"
+        )
     db_client = get_db_client()
     results: list[DumpBucketResult] = []
     for chain_speed, chain_bucket in chains:
         results.append(
             run_dump_bucket_pipeline(
                 db_client,
-                month=month,
-                download_dir=download_dir,
                 speed=chain_speed,
                 bucket=chain_bucket,
+                games=sample_chain_games(context, speed=chain_speed, bucket=chain_bucket),
                 output_dir=output_dir,
-                seed=seed,
                 max_rounds=max_rounds,
                 preprocess=preprocess,
                 train=train,

@@ -12,6 +12,7 @@ from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
     lichess_speed_from_duration,
     parse_time_control,
     rating_in_bucket,
+    sample_lichess_chains,
     sample_lichess_dump,
 )
 
@@ -165,6 +166,24 @@ def test_manifest_contains_required_fields() -> None:
     assert manifest["players_kept"] == len(manifest["per_player_counts"])
     assert manifest["games_per_player_cap"] == DEFAULT_GAMES_PER_PLAYER_CAP
     assert "Alice" in manifest["per_player_counts"]
+
+
+def test_one_pass_matches_separate_bucket_samples() -> None:
+    with FIXTURE_PGN.open(encoding="utf-8") as stream:
+        samples = sample_lichess_chains(
+            stream,
+            chains=(("blitz", BUCKET), ("rapid", BUCKET)),
+            convert_rating=_identity_convert,
+            seed=7,
+            source_name=str(FIXTURE_PGN),
+            derive_chain_seeds=False,
+        )
+    blitz = _sample(speed="blitz")
+    rapid = _sample(speed="rapid")
+    assert samples[("blitz", BUCKET)].records == blitz.records
+    assert samples[("rapid", BUCKET)].records == rapid.records
+    assert samples[("blitz", BUCKET)].manifest["games_read"] == 13
+    assert samples[("rapid", BUCKET)].manifest["games_read"] == 13
 
 
 def test_unknown_bucket_and_speed_are_rejected() -> None:
