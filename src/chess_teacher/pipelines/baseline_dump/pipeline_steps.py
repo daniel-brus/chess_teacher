@@ -82,6 +82,7 @@ class _DumpMonthTextStream:
         self._url = _LICHESS_DUMP_URL.format(month=month)
         self._compressed = bytearray()
         self._text = ""
+        self._text_pos = 0
         self._next_frame_offset = 0
         self._response: requests.Response | None = None
         self._chunks: Iterator[bytes] | None = None
@@ -99,37 +100,40 @@ class _DumpMonthTextStream:
 
     def read(self, size: int | None = -1) -> str:
         if size is None or size < 0:
-            parts = [self._text]
+            parts: list[str] = []
+            unread = self._unread_text()
+            if unread:
+                parts.append(unread)
             self._text = ""
+            self._text_pos = 0
             while self._fill_text():
-                parts.append(self._text)
+                parts.append(self._unread_text())
                 self._text = ""
+                self._text_pos = 0
             return "".join(parts)
-        while len(self._text) < size and self._fill_text():
+        while self._unread_len() < size and self._fill_text():
             pass
-        out = self._text[:size]
-        self._text = self._text[size:]
-        return out
+        end = min(len(self._text), self._text_pos + size)
+        return self._take_until(end)
 
     def readline(self, size: int | None = -1) -> str:
         limit = None if size is None or size < 0 else size
         while True:
-            newline = self._text.find("\n")
+            newline = self._text.find("\n", self._text_pos)
             if newline >= 0:
                 end = newline + 1
                 if limit is not None:
-                    end = min(end, limit)
-                out = self._text[:end]
-                self._text = self._text[end:]
-                return out
-            if limit is not None and len(self._text) >= limit:
-                out = self._text[:limit]
-                self._text = self._text[limit:]
-                return out
+                    end = min(end, self._text_pos + limit)
+                return self._take_until(end)
+            if limit is not None and self._unread_len() >= limit:
+                return self._take_until(self._text_pos + limit)
             if not self._fill_text():
-                out = self._text if limit is None else self._text[:limit]
-                self._text = self._text[len(out) :]
-                return out
+                end = (
+                    len(self._text)
+                    if limit is None
+                    else min(len(self._text), self._text_pos + limit)
+                )
+                return self._take_until(end)
 
     def close(self) -> None:
         if self._closed:
@@ -149,7 +153,7 @@ class _DumpMonthTextStream:
                 return False
             decoded = _decompress_zstd_frame(frame)
             if decoded:
-                self._text += decoded
+                self._append_text(decoded)
                 return True
 
     def _next_frame(self) -> bytes | None:
@@ -220,6 +224,31 @@ class _DumpMonthTextStream:
             self._response.close()
         self._response = None
         self._chunks = None
+
+    def _unread_len(self) -> int:
+        return len(self._text) - self._text_pos
+
+    def _unread_text(self) -> str:
+        if self._text_pos == 0:
+            return self._text
+        return self._text[self._text_pos :]
+
+    def _append_text(self, decoded: str) -> None:
+        if self._text_pos:
+            self._text = self._text[self._text_pos :]
+            self._text_pos = 0
+        self._text += decoded
+
+    def _take_until(self, end: int) -> str:
+        out = self._text[self._text_pos : end]
+        self._text_pos = end
+        if self._text_pos >= len(self._text):
+            self._text = ""
+            self._text_pos = 0
+        elif self._text_pos >= 1_048_576:
+            self._text = self._text[self._text_pos :]
+            self._text_pos = 0
+        return out
 
 
 def _decompress_zstd_frame(frame: bytes) -> str:
