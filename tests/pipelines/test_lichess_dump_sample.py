@@ -38,6 +38,7 @@ def _sample(
     convert_rating=_identity_convert,
     seed: int = 7,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    workers: int = 1,
 ):
     return sample_lichess_dump(
         path,
@@ -46,6 +47,7 @@ def _sample(
         convert_rating=convert_rating,
         seed=seed,
         games_per_player_cap=games_per_player_cap,
+        workers=workers,
     )
 
 
@@ -166,6 +168,13 @@ def test_manifest_contains_required_fields() -> None:
     assert manifest["players_kept"] == len(manifest["per_player_counts"])
     assert manifest["games_per_player_cap"] == DEFAULT_GAMES_PER_PLAYER_CAP
     assert "Alice" in manifest["per_player_counts"]
+
+
+def test_parallel_parse_matches_single_worker_sample() -> None:
+    single = _sample(workers=1)
+    parallel = _sample(workers=2)
+    assert parallel.records == single.records
+    assert parallel.manifest == single.manifest
 
 
 def test_one_pass_matches_separate_bucket_samples() -> None:
