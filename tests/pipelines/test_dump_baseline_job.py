@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -164,6 +165,48 @@ def test_month_dump_stream_resumes_from_the_next_zstd_frame(
     assert text.count("keepboth") == 2
     assert calls[0] == 0
     assert calls[1] == len(first_frame)
+
+
+def test_month_dump_stream_reads_a_large_frame_line_by_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("zstd") is None:
+        pytest.skip("zstd is required to stream a .zst dump")
+    source = tmp_path / "large.pgn"
+    source.write_text(
+        ('[Event "Rated Blitz game"]\n' + ("1. e4 e5\n" * 20) + "\n") * 4000, encoding="utf-8"
+    )
+    compressed = tmp_path / "large.pgn.zst"
+    subprocess.run(["zstd", "-q", "-o", str(compressed), str(source)], check=True)
+    payload = compressed.read_bytes()
+
+    class _Response:
+        def __init__(self) -> None:
+            self.status_code = 200
+            self.headers = {"Content-Length": str(len(payload))}
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int):
+            del chunk_size
+            yield payload
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(
+        "chess_teacher.pipelines.baseline_dump.pipeline_steps.requests.get",
+        lambda *args, **kwargs: _Response(),
+    )
+    started = time.perf_counter()
+    lines = 0
+    with open_month_dump_text("2026-11") as stream:
+        for _line in stream:
+            lines += 1
+    elapsed_s = time.perf_counter() - started
+    assert lines == 4000 * 22
+    assert elapsed_s < 2.0
 
 
 def test_failed_stream_writes_no_sample_files(monkeypatch: pytest.MonkeyPatch) -> None:
