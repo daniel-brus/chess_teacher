@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import io
 import re
 import shutil
 import subprocess
-import threading
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from typing import IO
+from typing import IO, cast
 from uuid import uuid4
 
 import requests
@@ -18,12 +16,17 @@ from chess_teacher.pipelines.baseline_dump.ingest import (
     ensure_dump_account,
     lichess_record_from_sample,
 )
-from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import sample_lichess_chains
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
+    default_sample_workers,
+    sample_lichess_chains,
+)
+from chess_teacher.pipelines.baseline_dump.zstd_frames import pop_complete_zstd_frame
 from chess_teacher.utils.chess_utils.rating_bands import convert_lichess_rating
 from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.files.file_utils import FileType
 from chess_teacher.utils.files.file_writer import FileWriterFactory
 from chess_teacher.utils.general_utils import build_daily_key
+from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.object_storage.base import ObjectStorage
 from chess_teacher.utils.object_storage.factory import get_raw_storage
 from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext, PipelineStep
@@ -37,6 +40,9 @@ _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _DOWNLOAD_CHUNK_BYTES = 1024 * 1024
 _CONNECT_TIMEOUT_S = 30
 _READ_TIMEOUT_S = 300
+_STREAM_RECONNECTS = 5
+
+logger = get_logger()
 
 
 def dump_chain_key(speed: str, bucket: str) -> str:
@@ -62,65 +68,189 @@ def _zstd_stdin_command() -> list[str]:
 def open_month_dump_text(month: str) -> Iterator[IO[str]]:
     """Stream one monthly dump from Lichess and decompress it without saving the file."""
     validate_dump_month(month)
-    url = _LICHESS_DUMP_URL.format(month=month)
-    response = requests.get(
-        url,
-        timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S),
-        stream=True,
-    )
-    response.raise_for_status()
-    process = subprocess.Popen(
-        _zstd_stdin_command(),
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=False,
-    )
-    stdin = process.stdin
-    stdout = process.stdout
-    if stdin is None or stdout is None:
-        process.kill()
-        response.close()
-        raise RuntimeError("failed to open zstd pipes")
-
-    pump_error: list[BaseException] = []
-
-    def _pump() -> None:
-        try:
-            for chunk in response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES):
-                if chunk:
-                    stdin.write(chunk)
-        except BaseException as exc:
-            pump_error.append(exc)
-        finally:
-            try:
-                stdin.close()
-            except OSError:
-                pass
-
-    pump = threading.Thread(target=_pump, name="lichess-dump-pump", daemon=True)
-    pump.start()
-    text_stdout = _text_wrapper(stdout)
+    stream = _DumpMonthTextStream(month)
     try:
-        yield text_stdout
+        yield cast(IO[str], stream)
     finally:
-        text_stdout.close()
-        pump.join()
-        stderr_text = ""
-        if process.stderr is not None:
-            stderr_text = process.stderr.read().decode("utf-8", errors="replace")
-            process.stderr.close()
-        return_code = process.wait()
-        response.close()
-        if pump_error:
-            raise RuntimeError(f"failed to stream {url}") from pump_error[0]
-        if return_code != 0:
-            detail = stderr_text.strip() or f"exit {return_code}"
-            raise RuntimeError(f"failed to decompress {url}: {detail}")
+        stream.close()
 
 
-def _text_wrapper(raw: IO[bytes]) -> IO[str]:
-    return io.TextIOWrapper(raw, encoding="utf-8")
+class _DumpMonthTextStream:
+    """Decompress a monthly dump frame by frame and resume after a dropped connection."""
+
+    def __init__(self, month: str) -> None:
+        self._url = _LICHESS_DUMP_URL.format(month=month)
+        self._compressed = bytearray()
+        self._text = ""
+        self._next_frame_offset = 0
+        self._response: requests.Response | None = None
+        self._chunks: Iterator[bytes] | None = None
+        self._eof = False
+        self._closed = False
+        logger.info("Dump stream start url=%s", self._url)
+        self._connect(offset=0)
+
+    def __iter__(self) -> Iterator[str]:
+        while True:
+            line = self.readline()
+            if line == "":
+                return
+            yield line
+
+    def read(self, size: int | None = -1) -> str:
+        if size is None or size < 0:
+            parts = [self._text]
+            self._text = ""
+            while self._fill_text():
+                parts.append(self._text)
+                self._text = ""
+            return "".join(parts)
+        while len(self._text) < size and self._fill_text():
+            pass
+        out = self._text[:size]
+        self._text = self._text[size:]
+        return out
+
+    def readline(self, size: int | None = -1) -> str:
+        limit = None if size is None or size < 0 else size
+        while True:
+            newline = self._text.find("\n")
+            if newline >= 0:
+                end = newline + 1
+                if limit is not None:
+                    end = min(end, limit)
+                out = self._text[:end]
+                self._text = self._text[end:]
+                return out
+            if limit is not None and len(self._text) >= limit:
+                out = self._text[:limit]
+                self._text = self._text[limit:]
+                return out
+            if not self._fill_text():
+                out = self._text if limit is None else self._text[:limit]
+                self._text = self._text[len(out) :]
+                return out
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._close_response()
+
+    def _fill_text(self) -> bool:
+        if self._eof:
+            return False
+        while True:
+            frame = self._next_frame()
+            if frame is None:
+                self._eof = True
+                if self._compressed:
+                    raise RuntimeError(f"truncated zstd dump from {self._url}")
+                return False
+            decoded = _decompress_zstd_frame(frame)
+            if decoded:
+                self._text += decoded
+                return True
+
+    def _next_frame(self) -> bytes | None:
+        while True:
+            frame = pop_complete_zstd_frame(self._compressed)
+            if frame is not None:
+                self._next_frame_offset += len(frame)
+                return frame
+            chunk = self._read_compressed_chunk()
+            if chunk is None:
+                return None
+            self._compressed.extend(chunk)
+
+    def _read_compressed_chunk(self) -> bytes | None:
+        reconnects = 0
+        while True:
+            if self._chunks is None:
+                self._connect(offset=self._next_frame_offset)
+            assert self._chunks is not None
+            try:
+                chunk = next(self._chunks)
+            except StopIteration:
+                self._close_response()
+                return None
+            except (requests.RequestException, OSError) as exc:
+                reconnects += 1
+                if reconnects > _STREAM_RECONNECTS:
+                    raise RuntimeError(f"failed to stream {self._url}") from exc
+                logger.warning(
+                    "Dump stream reconnect url=%s offset=%s attempt=%s reason=%s",
+                    self._url,
+                    self._next_frame_offset,
+                    reconnects,
+                    exc,
+                )
+                self._compressed.clear()
+                self._close_response()
+                continue
+            if chunk:
+                return chunk
+
+    def _connect(self, *, offset: int) -> None:
+        headers = {"Range": f"bytes={offset}-"} if offset else None
+        response = requests.get(
+            self._url,
+            headers=headers,
+            timeout=(_CONNECT_TIMEOUT_S, _READ_TIMEOUT_S),
+            stream=True,
+        )
+        response.raise_for_status()
+        status = getattr(response, "status_code", 200)
+        if offset and status == 200:
+            response.close()
+            raise RuntimeError(f"dump server ignored range resume for {self._url}")
+        content_length = _response_content_length(response)
+        logger.info(
+            "Dump stream connected url=%s status=%s offset=%s bytes=%s",
+            self._url,
+            status,
+            offset,
+            content_length if content_length is not None else "unknown",
+        )
+        self._response = response
+        self._chunks = response.iter_content(chunk_size=_DOWNLOAD_CHUNK_BYTES)
+
+    def _close_response(self) -> None:
+        if self._response is not None:
+            self._response.close()
+        self._response = None
+        self._chunks = None
+
+
+def _decompress_zstd_frame(frame: bytes) -> str:
+    magic = int.from_bytes(frame[:4], "little")
+    if 0x184D2A50 <= magic <= 0x184D2A5F:
+        return ""
+    completed = subprocess.run(
+        _zstd_stdin_command(),
+        input=frame,
+        capture_output=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        detail = completed.stderr.decode("utf-8", errors="replace").strip() or (
+            f"exit {completed.returncode}"
+        )
+        raise RuntimeError(f"failed to decompress dump frame: {detail}")
+    return completed.stdout.decode("utf-8")
+
+
+def _response_content_length(response: object) -> int | None:
+    headers = getattr(response, "headers", None)
+    if headers is None:
+        return None
+    raw = headers.get("Content-Length")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 class StreamSampleDumpStep(PipelineStep):
@@ -143,6 +273,14 @@ class StreamSampleDumpStep(PipelineStep):
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         validate_dump_month(self.month)
         source_name = _LICHESS_DUMP_URL.format(month=self.month)
+        chain_label = ",".join(f"{speed}:{bucket}" for speed, bucket in self.chains)
+        self.logger.info(
+            "[%s] Streaming month=%s chains=%s seed=%s",
+            self.name,
+            self.month,
+            chain_label,
+            self.seed,
+        )
         with open_month_dump_text(self.month) as stream:
             samples = sample_lichess_chains(
                 stream,
@@ -152,6 +290,7 @@ class StreamSampleDumpStep(PipelineStep):
                 ),
                 seed=self.seed,
                 source_name=source_name,
+                workers=default_sample_workers(),
             )
 
         storage = self._storage if self._storage is not None else get_raw_storage()

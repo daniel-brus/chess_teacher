@@ -184,7 +184,7 @@ class CreateHashedIdTransformation(DataFrameTransformation):
 class CastDataTypeTransformation(DataFrameTransformation):
     """
     Cast metadata columns present in the DataFrame to their Polars dtypes.
-    Leaves other columns unchanged. Warns and skips metadata columns missing from the frame.
+    Leaves other columns unchanged. Skips metadata columns missing from the frame.
 
     Nullable columns and columns with a DB default use non-strict cast; values that cannot
     convert become null, then defaults are applied where configured. Required columns without
@@ -213,10 +213,6 @@ class CastDataTypeTransformation(DataFrameTransformation):
             casts: list[pl.Expr] = []
             for col in self.metadata.columns:
                 if col.name not in df_columns:
-                    logger.warning(
-                        "Column %s from metadata not in DataFrame; skipping cast.",
-                        col.name,
-                    )
                     continue
                 casts.append(self._cast_column_expr(col).alias(col.name))
             if casts:
@@ -229,7 +225,7 @@ class CastDataTypeTransformation(DataFrameTransformation):
 class FilterColumnsTransformation(DataFrameTransformation):
     """
     Keep metadata columns present in the DataFrame (metadata column order).
-    Errors on missing required columns; warns and skips missing optional columns.
+    Errors on missing required columns; skips missing optional columns.
     """
 
     def __init__(self, data_class: type[TableDataClass]):
@@ -250,10 +246,6 @@ class FilterColumnsTransformation(DataFrameTransformation):
                                 f"Required column {col.name} not found in DataFrame."
                             )
                         )
-                    logger.warning(
-                        "Optional column %s from metadata not in DataFrame; skipping.",
-                        col.name,
-                    )
                     continue
                 selected.append(col.name)
             df = df.select(selected)

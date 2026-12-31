@@ -45,16 +45,27 @@ def _top_app_module(traceback: str | None) -> str:
     return "-"
 
 
+def _signature_kind(record: dict[str, Any]) -> str:
+    """Exception type when present; otherwise the log's actual level."""
+    exc_type = record.get("exc_type")
+    if exc_type:
+        return _normalize_token(str(exc_type))
+    level = record.get("level")
+    if level:
+        return _normalize_token(str(level).strip().upper())
+    return "-"
+
+
 def coarse_signature_from_log(record: dict[str, Any], *, source: str = "s3") -> str:
-    """Build ``v1|{source}|{logger}|{exc_type}|{module}`` from a JSON log record."""
+    """Build ``v1|{source}|{logger}|{exc_type or level}|{module}`` from a JSON log record."""
     logger = _normalize_token(str(record.get("logger") or "-"))
-    exc_type = _normalize_token(str(record.get("exc_type") or "ERROR"))
+    kind = _signature_kind(record)
     module = _top_app_module(
         record.get("traceback") if isinstance(record.get("traceback"), str) else None
     )
     if module == "-" and logger != "-":
         module = logger.split(".")[-1] if "." in logger else logger
-    return f"v1|{source}|{logger}|{exc_type}|{module}"
+    return f"v1|{source}|{logger}|{kind}|{module}"
 
 
 def coarse_signature_from_gha(

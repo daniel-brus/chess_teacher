@@ -24,6 +24,8 @@ from typing import Any
 
 import chess
 
+from chess_teacher.utils.logging import get_logger
+
 KIND_BLUNDER = "blunder"
 KIND_BEST = "best"
 SUITE_KINDS = frozenset({KIND_BLUNDER, KIND_BEST})
@@ -52,8 +54,10 @@ RATING_BUCKET_IDS: tuple[str, ...] = (
 SUITE_TARGET_SIZE = 100
 
 DEFAULT_FIXTURE_PATH = Path(__file__).resolve().parent / "position_suite_starter.json"
+SUITE_PROGRESS_EVERY = 10
 
 Chooser = Callable[[chess.Board], str | chess.Move]
+logger = get_logger()
 
 
 @dataclass(frozen=True)
@@ -244,11 +248,19 @@ def evaluate_suite(
         raise PositionSuiteError("Cannot evaluate an empty position suite")
     bucket_bounds = bounds_for_bucket(bucket_id, bounds=bounds)
 
+    logger.info("Position suite start bucket=%s positions=%s", bucket_id, len(suite))
     scores: list[PositionScore] = []
-    for position in suite:
+    for index, position in enumerate(suite, start=1):
         board = chess.Board(position.fen)
         chosen = _chosen_uci(chooser, board)
         scores.append(score_position(position, chosen))
+        if index == len(suite) or index % SUITE_PROGRESS_EVERY == 0:
+            logger.info(
+                "Position suite progress bucket=%s done=%s/%s",
+                bucket_id,
+                index,
+                len(suite),
+            )
 
     n_blunder = sum(1 for position in suite if position.kind == KIND_BLUNDER)
     n_best = sum(1 for position in suite if position.kind == KIND_BEST)

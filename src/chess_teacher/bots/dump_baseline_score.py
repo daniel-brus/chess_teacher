@@ -54,6 +54,13 @@ def score_dump_baseline(
         version=model.version,
         display_name=f"Dump {model.speed} {model.bucket} {model.version}",
     )
+    logger.info(
+        "Dump score start speed=%s bucket=%s version=%s arena_games=%s",
+        model.speed,
+        model.bucket,
+        model.version,
+        games,
+    )
     try:
         suite = evaluate_suite(lambda board: bot.choose_move(board), model.bucket)
     finally:

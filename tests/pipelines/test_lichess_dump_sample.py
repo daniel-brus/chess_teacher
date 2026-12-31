@@ -38,6 +38,7 @@ def _sample(
     convert_rating=_identity_convert,
     seed: int = 7,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    workers: int = 1,
 ):
     return sample_lichess_dump(
         path,
@@ -46,6 +47,7 @@ def _sample(
         convert_rating=convert_rating,
         seed=seed,
         games_per_player_cap=games_per_player_cap,
+        workers=workers,
     )
 
 
@@ -168,6 +170,13 @@ def test_manifest_contains_required_fields() -> None:
     assert "Alice" in manifest["per_player_counts"]
 
 
+def test_parallel_parse_matches_single_worker_sample() -> None:
+    single = _sample(workers=1)
+    parallel = _sample(workers=2)
+    assert parallel.records == single.records
+    assert parallel.manifest == single.manifest
+
+
 def test_one_pass_matches_separate_bucket_samples() -> None:
     with FIXTURE_PGN.open(encoding="utf-8") as stream:
         samples = sample_lichess_chains(
@@ -184,6 +193,14 @@ def test_one_pass_matches_separate_bucket_samples() -> None:
     assert samples[("rapid", BUCKET)].records == rapid.records
     assert samples[("blitz", BUCKET)].manifest["games_read"] == 13
     assert samples[("rapid", BUCKET)].manifest["games_read"] == 13
+
+
+def test_sample_logs_start_and_done(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("INFO"):
+        _sample()
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(message.startswith("Dump sample start ") for message in messages)
+    assert any(message.startswith("Dump sample done ") for message in messages)
 
 
 def test_unknown_bucket_and_speed_are_rejected() -> None:

@@ -301,7 +301,7 @@ RENDERED="$(
     -e "s|REPLACE_IMAGE_PULL_POLICY|${PULL_POLICY}|g" \
     -e "s|REPLACE_SCRIPT_PATH|${SCRIPT_RELPATH}|g" \
     -e "s|REPLACE_SCRIPT_LABEL|${SCRIPT_LABEL}|g" \
-    -e "s|REPLACE_SCRIPT_ARGS|${ARGS_YAML}|g" \
+    -e "s|args: REPLACE_SCRIPT_ARGS|args: ${ARGS_YAML}|g" \
     "$TEMPLATE"
 )"
 

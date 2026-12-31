@@ -85,6 +85,10 @@ def test_month_dump_stream_decompresses_without_saving_a_file(
     payload = compressed.read_bytes()
 
     class _Response:
+        def __init__(self) -> None:
+            self.status_code = 200
+            self.headers = {"Content-Length": str(len(payload))}
+
         def raise_for_status(self) -> None:
             return None
 
@@ -103,6 +107,63 @@ def test_month_dump_stream_decompresses_without_saving_a_file(
         text = stream.read()
     assert "keepboth" in text
     assert list(tmp_path.glob("*.pgn")) == []
+
+
+def test_month_dump_stream_resumes_from_the_next_zstd_frame(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if shutil.which("zstd") is None:
+        pytest.skip("zstd is required to stream a .zst dump")
+    source = Path(__file__).parent / "neural_network" / "fixtures" / "lichess_dump_sample.pgn"
+    first = tmp_path / "first.pgn.zst"
+    second = tmp_path / "second.pgn.zst"
+    subprocess.run(["zstd", "-q", "-o", str(first), str(source)], check=True)
+    subprocess.run(["zstd", "-q", "-o", str(second), str(source)], check=True)
+    first_frame = first.read_bytes()
+    payload = first_frame + second.read_bytes()
+    calls: list[int] = []
+
+    class _Response:
+        def __init__(self, body: bytes, *, status_code: int, fail_after: int | None = None) -> None:
+            self.status_code = status_code
+            self.headers = {"Content-Length": str(len(body))}
+            self._body = body
+            self._fail_after = fail_after
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def iter_content(self, chunk_size: int):
+            del chunk_size
+            if self._fail_after is None:
+                yield self._body
+                return
+            yield self._body[: self._fail_after]
+            raise ConnectionError("dropped dump stream")
+
+        def close(self) -> None:
+            return None
+
+    def _get(url: str, headers=None, timeout=None, stream=None):
+        del url, timeout, stream
+        offset = 0
+        if headers and "Range" in headers:
+            offset = int(headers["Range"].removeprefix("bytes=").removesuffix("-"))
+        calls.append(offset)
+        body = payload[offset:]
+        if offset == 0:
+            return _Response(body, status_code=200, fail_after=len(first_frame))
+        return _Response(body, status_code=206)
+
+    monkeypatch.setattr(
+        "chess_teacher.pipelines.baseline_dump.pipeline_steps.requests.get",
+        _get,
+    )
+    with open_month_dump_text("2026-11") as stream:
+        text = stream.read()
+    assert text.count("keepboth") == 2
+    assert calls[0] == 0
+    assert calls[1] == len(first_frame)
 
 
 def test_failed_stream_writes_no_sample_files(monkeypatch: pytest.MonkeyPatch) -> None:

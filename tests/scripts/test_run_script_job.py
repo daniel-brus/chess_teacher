@@ -61,6 +61,30 @@ def test_render_script_job_manifest_smoke() -> None:
     assert container["image"] == "registry.example/chess-teacher:abc123"
 
 
+def test_render_script_job_manifest_keeps_long_bucket_args() -> None:
+    script_args = [
+        "--month",
+        "2026-11",
+        "--output-dir",
+        "/tmp/rating-baselines",
+        "--speed",
+        "blitz",
+        "--bucket",
+        "1300_1600",
+    ]
+    manifest = render_script_job_manifest(
+        job_name="script-rating-band-baseline-job-20261230212100",
+        script_relpath="ops/rating_band_baseline_job.py",
+        script_args=script_args,
+        image="registry.example/chess-teacher:abc123",
+        image_pull_policy="Always",
+        namespace="chess-teacher",
+    )
+
+    container = manifest["spec"]["template"]["spec"]["containers"][0]
+    assert container["args"] == script_args
+
+
 def test_dry_run_output_is_valid_yaml(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -125,15 +125,18 @@ class LoadToDatabaseStep(PipelineStep):
         context.progress_update(f"Loaded {df.height} record{'s' if df.height != 1 else ''}.")
 
         if df.height == 0:
-            self.logger.warning(f"[{self.name}] Source returned no rows.")
             context.progress_pop()
-            context.progress_warning(f"No records to load into table {table}. Continuing...")
             if self.loading_strategy == LoadingStrategy.OVERWRITE:
+                self.logger.warning(f"[{self.name}] Source returned no rows.")
+                context.progress_warning(f"No records to load into table {table}. Continuing...")
                 self.logger.warning(
                     f"[{self.name}] Overwrite will truncate {table} and leave it empty."
                 )
             else:
-                self.logger.info(f"[{self.name}] Nothing to load; skipping.")
+                self.logger.info(
+                    f"[{self.name}] Source returned no rows; nothing to load, skipping."
+                )
+                context.progress_update(f"No records to load into table {table}. Continuing...")
             return
 
         for transformation in self.transformations:
@@ -642,13 +645,18 @@ class StorageToTableStep(LoadToDatabaseStep):
         )
 
         if not keys:
-            self.logger.warning(
+            empty_msg = (
                 f"[{self.name}] No objects found at {self.storage_path} "
                 f"(recursive={self.recursive}, suffix=.{self.file_type.value}, "
                 f"glob_pattern={self.glob_pattern!r})."
             )
             context.progress_pop()
-            context.progress_warning("No files found to extract records from.")
+            if self.loading_strategy == LoadingStrategy.OVERWRITE:
+                self.logger.warning(empty_msg)
+                context.progress_warning("No files found to extract records from.")
+            else:
+                self.logger.info(empty_msg)
+                context.progress_update("No files found to extract records from.")
             return pl.DataFrame()
 
         file_total = len(keys)

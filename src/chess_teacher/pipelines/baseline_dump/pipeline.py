@@ -125,6 +125,14 @@ def run_dump_bucket_pipeline(
             rounds=0,
             model=None,
         )
+    logger.info(
+        "Dump bucket start speed=%s bucket=%s games=%s preprocess=%s train=%s",
+        speed,
+        bucket,
+        games,
+        preprocess,
+        train,
+    )
     account = ensure_dump_account(db_client, speed=speed, bucket=bucket)
     loaded = build_dump_load_pipeline(speed=speed, bucket=bucket).run()
     if loaded.result != PipelineResult.SUCCESS:
@@ -132,6 +140,12 @@ def run_dump_bucket_pipeline(
             f"dump load failed for {speed} {bucket}: {', '.join(loaded.error_messages)}"
         )
     if preprocess:
+        logger.info(
+            "Dump preprocess start speed=%s bucket=%s account=%s",
+            speed,
+            bucket,
+            account.account_id,
+        )
         run_preprocessing_pipeline(
             f"dump:{speed}:{bucket}",
             account,
@@ -176,7 +190,18 @@ def _train_until_empty(scheme: DumpBaselineTraining, *, max_rounds: int) -> int:
     while rounds < max_rounds:
         pending = scheme.count_pending(db_client)
         if pending < scheme.min_new_moves:
+            logger.info(
+                "Dump training queue empty pipeline=%s rounds=%s",
+                scheme.pipeline_name,
+                rounds,
+            )
             break
+        logger.info(
+            "Dump training round start pipeline=%s round=%s pending=%s",
+            scheme.pipeline_name,
+            rounds + 1,
+            pending,
+        )
         run_training_scheme_pipeline(
             scheme,
             promote=False,

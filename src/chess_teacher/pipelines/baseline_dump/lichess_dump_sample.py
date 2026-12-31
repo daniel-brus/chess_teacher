@@ -10,18 +10,28 @@ blitz if ``180 <= duration < 480``, rapid if ``480 <= duration < 1500``.
 from __future__ import annotations
 
 import hashlib
+import io
+import os
 import random
 import shutil
 import subprocess
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Protocol, TextIO, cast
+from typing import IO, Protocol
 
 import chess.pgn
 
+from chess_teacher.utils.logging import get_logger
+
 DEFAULT_GAMES_PER_PLAYER_CAP = 40
+DEFAULT_PROGRESS_INTERVAL_S = 30.0
+DEFAULT_PARSE_BATCH_SIZE = 128
+
+logger = get_logger()
 
 BLITZ_DURATION_MIN = 180
 BLITZ_DURATION_MAX = 480  # exclusive
@@ -138,6 +148,7 @@ def sample_lichess_dump(
     convert_rating: ConvertRating | RatingConverter,
     seed: int,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    workers: int = 1,
 ) -> LichessDumpSample:
     """Sample labeled sides from a local Lichess PGN or PGN.zst dump.
 
@@ -154,6 +165,7 @@ def sample_lichess_dump(
             games_per_player_cap=games_per_player_cap,
             source_name=str(path),
             derive_chain_seeds=False,
+            workers=workers,
         )
     return samples[(speed, bucket)]
 
@@ -167,17 +179,26 @@ def sample_lichess_chains(
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
     source_name: str,
     derive_chain_seeds: bool = True,
+    progress_interval_s: float = DEFAULT_PROGRESS_INTERVAL_S,
+    workers: int = 1,
+    parse_batch_size: int = DEFAULT_PARSE_BATCH_SIZE,
 ) -> dict[tuple[str, str], LichessDumpSample]:
     """Sample every requested speed and bucket from one PGN text stream.
 
-    The stream is read once. Each chain keeps its own per-player reservoirs, so
-    one monthly pass can fill every requested baseline. A chain seed is derived
+    The stream is read once. Headers decide which games can enter a requested
+    chain. Only those games get a full move parse, and that parse can run in
+    worker processes. Each chain keeps its own per-player reservoirs, so one
+    monthly pass can fill every requested baseline. A chain seed is derived
     from ``seed``, speed, and bucket unless ``derive_chain_seeds`` is false.
     """
     if not chains:
         raise ValueError("at least one speed and bucket chain is required")
     if games_per_player_cap < 1:
         raise ValueError("games_per_player_cap must be >= 1")
+    if workers < 1:
+        raise ValueError("workers must be >= 1")
+    if parse_batch_size < 1:
+        raise ValueError("parse_batch_size must be >= 1")
 
     normalized: list[tuple[str, str]] = []
     seen: set[tuple[str, str]] = set()
@@ -193,35 +214,96 @@ def sample_lichess_chains(
         seen.add(key)
         normalized.append(key)
 
-    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {
-        key: {} for key in normalized
-    }
+    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {key: {} for key in normalized}
     rngs = {
         key: random.Random(_chain_seed(seed, key[0], key[1]) if derive_chain_seeds else seed)
         for key in normalized
     }
     games_read = 0
-    for game in _iter_pgn_games(stream):
-        games_read += 1
-        parsed = _parse_eligible_game(game, requested_speed=None)
-        if parsed is None:
-            continue
-        for speed, bucket in normalized:
-            if parsed.speed != speed:
+    games_eligible = 0
+    games_candidate = 0
+    started_at = time.monotonic()
+    last_progress_at = started_at
+    chain_label = ",".join(f"{speed}:{bucket}" for speed, bucket in normalized)
+    logger.info(
+        "Dump sample start source=%s chains=%s seed=%s cap=%s workers=%s",
+        source_name,
+        chain_label,
+        seed,
+        games_per_player_cap,
+        workers,
+    )
+    pending: list[str] = []
+
+    def flush_pending(pool: ProcessPoolExecutor | None) -> None:
+        nonlocal games_eligible, last_progress_at
+        if not pending:
+            return
+        parsed_games = _parse_candidate_batch(pending, pool)
+        pending.clear()
+        for parsed in parsed_games:
+            if parsed is None:
                 continue
-            chain_reservoirs = reservoirs[(speed, bucket)]
-            rng = rngs[(speed, bucket)]
-            for record in _label_records(
+            games_eligible += 1
+            _offer_parsed_game(
                 parsed,
-                speed=speed,
-                bucket=bucket,
+                chains=normalized,
+                reservoirs=reservoirs,
+                rngs=rngs,
+                convert_rating=convert_rating,
+                games_per_player_cap=games_per_player_cap,
+            )
+        last_progress_at = _maybe_log_sample_progress(
+            games_read=games_read,
+            games_eligible=games_eligible,
+            games_candidate=games_candidate,
+            reservoirs=reservoirs,
+            started_at=started_at,
+            last_progress_at=last_progress_at,
+            progress_interval_s=progress_interval_s,
+        )
+
+    pool: ProcessPoolExecutor | None = None
+    try:
+        if workers > 1:
+            pool = ProcessPoolExecutor(max_workers=workers)
+        for game_text in iter_pgn_game_texts(stream):
+            games_read += 1
+            if _game_text_is_candidate(
+                game_text,
+                chains=normalized,
                 convert_rating=convert_rating,
             ):
-                reservoir = chain_reservoirs.get(record.label_player)
-                if reservoir is None:
-                    reservoir = _PlayerReservoir(games_per_player_cap, rng)
-                    chain_reservoirs[record.label_player] = reservoir
-                reservoir.offer(record)
+                games_candidate += 1
+                pending.append(game_text)
+                if len(pending) >= parse_batch_size:
+                    flush_pending(pool)
+            last_progress_at = _maybe_log_sample_progress(
+                games_read=games_read,
+                games_eligible=games_eligible,
+                games_candidate=games_candidate,
+                reservoirs=reservoirs,
+                started_at=started_at,
+                last_progress_at=last_progress_at,
+                progress_interval_s=progress_interval_s,
+            )
+        flush_pending(pool)
+    finally:
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    elapsed_s = max(time.monotonic() - started_at, 1e-6)
+    logger.info(
+        "Dump sample done source=%s games_read=%s candidates=%s eligible=%s "
+        "elapsed_s=%.1f rate=%.0f/s %s",
+        source_name,
+        games_read,
+        games_candidate,
+        games_eligible,
+        elapsed_s,
+        games_read / elapsed_s,
+        _format_chain_progress(reservoirs),
+    )
 
     samples: dict[tuple[str, str], LichessDumpSample] = {}
     for speed, bucket in normalized:
@@ -248,6 +330,47 @@ def sample_lichess_chains(
             },
         )
     return samples
+
+
+def _progress_due(last_progress_at: float, progress_interval_s: float) -> bool:
+    return progress_interval_s > 0 and (time.monotonic() - last_progress_at) >= progress_interval_s
+
+
+def _format_chain_progress(
+    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+) -> str:
+    parts: list[str] = []
+    for speed, bucket in reservoirs:
+        players = reservoirs[(speed, bucket)]
+        records = sum(len(reservoir.items) for reservoir in players.values())
+        parts.append(f"{speed}:{bucket} players={len(players)} records={records}")
+    return " ".join(parts)
+
+
+def _maybe_log_sample_progress(
+    *,
+    games_read: int,
+    games_eligible: int,
+    games_candidate: int,
+    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+    started_at: float,
+    last_progress_at: float,
+    progress_interval_s: float,
+) -> float:
+    if not _progress_due(last_progress_at, progress_interval_s):
+        return last_progress_at
+    elapsed_s = max(time.monotonic() - started_at, 1e-6)
+    logger.info(
+        "Dump sample progress games_read=%s candidates=%s eligible=%s "
+        "elapsed_s=%.1f rate=%.0f/s %s",
+        games_read,
+        games_candidate,
+        games_eligible,
+        elapsed_s,
+        games_read / elapsed_s,
+        _format_chain_progress(reservoirs),
+    )
+    return time.monotonic()
 
 
 def _chain_seed(seed: int, speed: str, bucket: str) -> int:
@@ -336,6 +459,129 @@ def _label_records(
         )
 
 
+def default_sample_workers() -> int:
+    """Leave one CPU for download and decompression when the host has more than one."""
+    cpu_count = os.cpu_count() or 1
+    return max(1, cpu_count - 1)
+
+
+def iter_pgn_game_texts(stream: IO[str]) -> Iterator[str]:
+    """Yield one PGN game at a time without parsing moves."""
+    buf: list[str] = []
+    for line in stream:
+        if line.startswith("[Event ") and buf and any(part.strip() for part in buf):
+            yield "".join(buf)
+            buf = [line]
+            continue
+        buf.append(line)
+    if buf and any(part.strip() for part in buf):
+        yield "".join(buf)
+
+
+def parse_pgn_headers(game_text: str) -> dict[str, str]:
+    """Read PGN tag pairs from the header block of one game."""
+    headers: dict[str, str] = {}
+    for raw_line in game_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not line.startswith("["):
+            break
+        if not line.endswith("]") or " " not in line:
+            continue
+        key, raw_value = line[1:-1].split(" ", 1)
+        value = raw_value.strip()
+        if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+            value = value[1:-1]
+        headers[key] = value
+    return headers
+
+
+def _game_text_is_candidate(
+    game_text: str,
+    *,
+    chains: Sequence[tuple[str, str]],
+    convert_rating: ConvertRating | RatingConverter,
+) -> bool:
+    headers = parse_pgn_headers(game_text)
+    speed = _eligible_speed_from_headers(headers)
+    if speed is None:
+        return False
+    white_rating = _parse_elo(headers.get("WhiteElo"))
+    black_rating = _parse_elo(headers.get("BlackElo"))
+    if white_rating is None or black_rating is None:
+        return False
+    white_converted = convert_rating(white_rating, speed)
+    black_converted = convert_rating(black_rating, speed)
+    for chain_speed, bucket in chains:
+        if chain_speed != speed:
+            continue
+        if rating_in_bucket(white_converted, bucket) or rating_in_bucket(black_converted, bucket):
+            return True
+    return False
+
+
+def _eligible_speed_from_headers(headers: Mapping[str, str]) -> str | None:
+    if not _is_rated_standard(headers):
+        return None
+    if _has_bot_title(headers):
+        return None
+    time_control = parse_time_control(headers.get("TimeControl"))
+    if time_control is None:
+        return None
+    speed = lichess_speed_from_duration(estimated_duration_seconds(*time_control))
+    if speed is None:
+        return None
+    white = (headers.get("White") or "").strip()
+    black = (headers.get("Black") or "").strip()
+    if not white or not black or white == "?" or black == "?":
+        return None
+    return speed
+
+
+def _parse_candidate_batch(
+    game_texts: Sequence[str],
+    pool: ProcessPoolExecutor | None,
+) -> list[_ParsedGame | None]:
+    if pool is None:
+        return [_parse_game_text(game_text) for game_text in game_texts]
+    return list(pool.map(_parse_game_text, game_texts, chunksize=8))
+
+
+def _parse_game_text(game_text: str) -> _ParsedGame | None:
+    game = chess.pgn.read_game(io.StringIO(game_text))
+    if game is None:
+        return None
+    return _parse_eligible_game(game, requested_speed=None)
+
+
+def _offer_parsed_game(
+    parsed: _ParsedGame,
+    *,
+    chains: Sequence[tuple[str, str]],
+    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]],
+    rngs: Mapping[tuple[str, str], random.Random],
+    convert_rating: ConvertRating | RatingConverter,
+    games_per_player_cap: int,
+) -> None:
+    for speed, bucket in chains:
+        if parsed.speed != speed:
+            continue
+        chain_reservoirs = reservoirs[(speed, bucket)]
+        rng = rngs[(speed, bucket)]
+        for record in _label_records(
+            parsed,
+            speed=speed,
+            bucket=bucket,
+            convert_rating=convert_rating,
+        ):
+            reservoir = chain_reservoirs.get(record.label_player)
+            if reservoir is None:
+                reservoir = _PlayerReservoir(games_per_player_cap, rng)
+                chain_reservoirs[record.label_player] = reservoir
+            reservoir.offer(record)
+
+
 def _parse_eligible_game(
     game: chess.pgn.Game,
     *,
@@ -383,7 +629,7 @@ def _parse_eligible_game(
     )
 
 
-def _is_rated_standard(headers: chess.pgn.Headers) -> bool:
+def _is_rated_standard(headers: Mapping[str, str]) -> bool:
     event = (headers.get("Event") or "").strip().lower()
     if "rated" not in event:
         return False
@@ -393,7 +639,7 @@ def _is_rated_standard(headers: chess.pgn.Headers) -> bool:
     return True
 
 
-def _has_bot_title(headers: chess.pgn.Headers) -> bool:
+def _has_bot_title(headers: Mapping[str, str]) -> bool:
     for key in ("WhiteTitle", "BlackTitle"):
         title = (headers.get(key) or "").strip().upper()
         if title == "BOT":
@@ -441,14 +687,6 @@ def _game_id_from_site(site: str) -> str | None:
 
 def _fallback_game_id(white: str, black: str, moves_uci: tuple[str, ...]) -> str:
     return f"{white}-vs-{black}-{'-'.join(moves_uci[:8])}"
-
-
-def _iter_pgn_games(stream: IO[str]) -> Iterator[chess.pgn.Game]:
-    while True:
-        game = chess.pgn.read_game(cast(TextIO, stream))
-        if game is None:
-            break
-        yield game
 
 
 def _zstd_decompress_command(path: Path) -> list[str]:

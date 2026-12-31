@@ -25,7 +25,13 @@ from typing import Any
 
 import yaml
 
-from scripts.utils.k8s_job_utils import (
+# File-path launch (`python scripts/utils/run_script_job.py`) does not put the
+# repo root on sys.path, so `scripts.utils` would otherwise fail to import.
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.utils.k8s_job_utils import (  # noqa: E402
     REPO_ROOT,
     kubectl_apply_manifest,
     load_job_template,
@@ -112,7 +118,7 @@ def render_script_job_manifest(
         .replace("REPLACE_IMAGE_PULL_POLICY", image_pull_policy)
         .replace("REPLACE_SCRIPT_PATH", script_relpath)
         .replace("REPLACE_SCRIPT_LABEL", script_label)
-        .replace("REPLACE_SCRIPT_ARGS", render_script_args_yaml(script_args))
+        .replace("args: REPLACE_SCRIPT_ARGS", f"args: {render_script_args_yaml(script_args)}")
     )
     manifest = yaml.safe_load(rendered)
     if not isinstance(manifest, dict):
