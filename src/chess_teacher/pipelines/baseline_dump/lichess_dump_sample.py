@@ -28,6 +28,7 @@ import chess.pgn
 from chess_teacher.utils.logging import get_logger
 
 DEFAULT_GAMES_PER_PLAYER_CAP = 40
+DEFAULT_RECORDS_PER_BUCKET_CAP = 100_000
 DEFAULT_PROGRESS_INTERVAL_S = 30.0
 DEFAULT_PARSE_BATCH_SIZE = 128
 
@@ -148,6 +149,7 @@ def sample_lichess_dump(
     convert_rating: ConvertRating | RatingConverter,
     seed: int,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
     workers: int = 1,
 ) -> LichessDumpSample:
     """Sample labeled sides from a local Lichess PGN or PGN.zst dump.
@@ -163,6 +165,7 @@ def sample_lichess_dump(
             convert_rating=convert_rating,
             seed=seed,
             games_per_player_cap=games_per_player_cap,
+            records_cap=records_cap,
             source_name=str(path),
             derive_chain_seeds=False,
             workers=workers,
@@ -177,6 +180,7 @@ def sample_lichess_chains(
     convert_rating: ConvertRating | RatingConverter,
     seed: int,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
     source_name: str,
     derive_chain_seeds: bool = True,
     progress_interval_s: float = DEFAULT_PROGRESS_INTERVAL_S,
@@ -195,6 +199,8 @@ def sample_lichess_chains(
         raise ValueError("at least one speed and bucket chain is required")
     if games_per_player_cap < 1:
         raise ValueError("games_per_player_cap must be >= 1")
+    if records_cap < 1:
+        raise ValueError("records_cap must be >= 1")
     if workers < 1:
         raise ValueError("workers must be >= 1")
     if parse_batch_size < 1:
@@ -214,10 +220,12 @@ def sample_lichess_chains(
         seen.add(key)
         normalized.append(key)
 
-    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]] = {key: {} for key in normalized}
     rngs = {
         key: random.Random(_chain_seed(seed, key[0], key[1]) if derive_chain_seeds else seed)
         for key in normalized
+    }
+    reservoirs: dict[tuple[str, str], _ChainReservoir] = {
+        key: _ChainReservoir(games_per_player_cap, records_cap, rngs[key]) for key in normalized
     }
     games_read = 0
     games_eligible = 0
@@ -226,11 +234,12 @@ def sample_lichess_chains(
     last_progress_at = started_at
     chain_label = ",".join(f"{speed}:{bucket}" for speed, bucket in normalized)
     logger.info(
-        "Dump sample start source=%s chains=%s seed=%s cap=%s workers=%s",
+        "Dump sample start source=%s chains=%s seed=%s cap=%s records_cap=%s workers=%s",
         source_name,
         chain_label,
         seed,
         games_per_player_cap,
+        records_cap,
         workers,
     )
     pending: list[str] = []
@@ -249,9 +258,7 @@ def sample_lichess_chains(
                 parsed,
                 chains=normalized,
                 reservoirs=reservoirs,
-                rngs=rngs,
                 convert_rating=convert_rating,
-                games_per_player_cap=games_per_player_cap,
             )
         last_progress_at = _maybe_log_sample_progress(
             games_read=games_read,
@@ -308,11 +315,11 @@ def sample_lichess_chains(
     samples: dict[tuple[str, str], LichessDumpSample] = {}
     for speed, bucket in normalized:
         chain_reservoirs = reservoirs[(speed, bucket)]
-        records = _flatten_reservoirs(chain_reservoirs)
+        records = _flatten_reservoirs(chain_reservoirs.players)
         per_player_counts = {
-            player: len(chain_reservoirs[player].items)
-            for player in sorted(chain_reservoirs)
-            if chain_reservoirs[player].items
+            player: len(chain_reservoirs.players[player].items)
+            for player in sorted(chain_reservoirs.players)
+            if chain_reservoirs.players[player].items
         }
         kept_game_ids = {record.game_id for record in records}
         samples[(speed, bucket)] = LichessDumpSample(
@@ -327,6 +334,7 @@ def sample_lichess_chains(
                 "players_kept": len(per_player_counts),
                 "per_player_counts": per_player_counts,
                 "games_per_player_cap": games_per_player_cap,
+                "records_cap": records_cap,
             },
         )
     return samples
@@ -337,13 +345,12 @@ def _progress_due(last_progress_at: float, progress_interval_s: float) -> bool:
 
 
 def _format_chain_progress(
-    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+    reservoirs: Mapping[tuple[str, str], _ChainReservoir],
 ) -> str:
     parts: list[str] = []
     for speed, bucket in reservoirs:
-        players = reservoirs[(speed, bucket)]
-        records = sum(len(reservoir.items) for reservoir in players.values())
-        parts.append(f"{speed}:{bucket} players={len(players)} records={records}")
+        chain = reservoirs[(speed, bucket)]
+        parts.append(f"{speed}:{bucket} players={len(chain.players)} records={chain.kept()}")
     return " ".join(parts)
 
 
@@ -352,7 +359,7 @@ def _maybe_log_sample_progress(
     games_read: int,
     games_eligible: int,
     games_candidate: int,
-    reservoirs: Mapping[tuple[str, str], Mapping[str, _PlayerReservoir]],
+    reservoirs: Mapping[tuple[str, str], _ChainReservoir],
     started_at: float,
     last_progress_at: float,
     progress_interval_s: float,
@@ -411,6 +418,57 @@ class _PlayerReservoir:
         index = self.rng.randrange(self.seen)
         if index < self.cap:
             self.items[index] = record
+
+
+class _ChainReservoir:
+    """Keep a bounded, whole-scan sample of labeled sides for one bucket.
+
+    Each player still keeps at most ``player_cap`` games. Once ``record_cap``
+    labeled sides are held, later sides replace a random kept side with the
+    usual reservoir probability, so the kept set is not biased toward the
+    start of the dump.
+    """
+
+    def __init__(self, player_cap: int, record_cap: int, rng: random.Random) -> None:
+        self.player_cap = player_cap
+        self.record_cap = record_cap
+        self.rng = rng
+        self.seen = 0
+        self.players: dict[str, _PlayerReservoir] = {}
+
+    def kept(self) -> int:
+        return sum(len(reservoir.items) for reservoir in self.players.values())
+
+    def offer(self, record: SampledGameRecord) -> None:
+        self.seen += 1
+        reservoir = self.players.get(record.label_player)
+        if reservoir is None:
+            reservoir = _PlayerReservoir(self.player_cap, self.rng)
+            self.players[record.label_player] = reservoir
+        would_grow = len(reservoir.items) < reservoir.cap
+        if self.kept() < self.record_cap or not would_grow:
+            reservoir.offer(record)
+            if not reservoir.items:
+                del self.players[record.label_player]
+            return
+        if self.rng.randrange(self.seen) >= self.record_cap:
+            if not reservoir.items:
+                del self.players[record.label_player]
+            return
+        self._drop_random()
+        if record.label_player not in self.players:
+            self.players[record.label_player] = reservoir
+        reservoir.offer(record)
+
+    def _drop_random(self) -> None:
+        pick = self.rng.randrange(self.kept())
+        for player, reservoir in list(self.players.items()):
+            if pick < len(reservoir.items):
+                reservoir.items.pop(pick)
+                if not reservoir.items:
+                    del self.players[player]
+                return
+            pick -= len(reservoir.items)
 
 
 def _flatten_reservoirs(
@@ -559,27 +617,20 @@ def _offer_parsed_game(
     parsed: _ParsedGame,
     *,
     chains: Sequence[tuple[str, str]],
-    reservoirs: dict[tuple[str, str], dict[str, _PlayerReservoir]],
-    rngs: Mapping[tuple[str, str], random.Random],
+    reservoirs: dict[tuple[str, str], _ChainReservoir],
     convert_rating: ConvertRating | RatingConverter,
-    games_per_player_cap: int,
 ) -> None:
     for speed, bucket in chains:
         if parsed.speed != speed:
             continue
-        chain_reservoirs = reservoirs[(speed, bucket)]
-        rng = rngs[(speed, bucket)]
+        chain = reservoirs[(speed, bucket)]
         for record in _label_records(
             parsed,
             speed=speed,
             bucket=bucket,
             convert_rating=convert_rating,
         ):
-            reservoir = chain_reservoirs.get(record.label_player)
-            if reservoir is None:
-                reservoir = _PlayerReservoir(games_per_player_cap, rng)
-                chain_reservoirs[record.label_player] = reservoir
-            reservoir.offer(record)
+            chain.offer(record)
 
 
 def _parse_eligible_game(

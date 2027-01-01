@@ -164,7 +164,7 @@ class PositionEvalService:
                 to_compute.append(job)
                 continue
             need_scalar = stored.eval_depth < job.eval_depth
-            need_candidates = stored.candidate_nodes < job.candidate_nodes
+            need_candidates = job.need_candidates and stored.candidate_nodes < job.candidate_nodes
             if not need_scalar and not need_candidates:
                 result = _from_stored(stored)
                 out[epd] = result
@@ -273,7 +273,10 @@ class PositionEvalService:
                     "Engine worker unreachable; evaluating %s positions locally",
                     len(chunk),
                 )
-                out.update(self._compute_jobs_serial(chunk))
+                if self.n_workers > 1 and len(chunk) >= 2 and self._compute_scalar is None:
+                    out.update(self._compute_jobs_parallel(chunk))
+                else:
+                    out.update(self._compute_jobs_serial(chunk))
                 continue
             except EngineWorkerError:
                 raise
@@ -361,6 +364,9 @@ class PositionEvalService:
                 evals, depth=job.eval_depth, num_nodes=job.candidate_nodes
             )
             nodes = job.candidate_nodes
+        elif payload is None:
+            payload = {}
+            nodes = 0
         if scalar is None or payload is None:
             return None
         return PositionEval(
@@ -400,12 +406,14 @@ def _group_requests(requests: Sequence[FenEvalRequest]) -> dict[str, _ComputeJob
                 ply = current.ply
             elif current.ply is not None:
                 ply = min(ply, current.ply)
+            candidate_nodes = max(current.candidate_nodes, request.candidate_nodes)
             grouped[epd] = _ComputeJob(
                 epd=epd,
                 fen=current.fen,
                 ply=ply,
                 eval_depth=max(current.eval_depth, request.eval_depth),
-                candidate_nodes=max(current.candidate_nodes, request.candidate_nodes),
+                candidate_nodes=candidate_nodes,
+                need_candidates=candidate_nodes > 0,
             )
         else:
             grouped[epd] = _ComputeJob(
@@ -414,6 +422,7 @@ def _group_requests(requests: Sequence[FenEvalRequest]) -> dict[str, _ComputeJob
                 ply=ply,
                 eval_depth=request.eval_depth,
                 candidate_nodes=request.candidate_nodes,
+                need_candidates=request.candidate_nodes > 0,
             )
     return grouped
 
@@ -511,6 +520,9 @@ def _compute_with_engine(engine: StockfishEngine, job: _ComputeJob) -> PositionE
             evals, depth=job.eval_depth, num_nodes=job.candidate_nodes
         )
         nodes = job.candidate_nodes
+    elif payload is None:
+        payload = {}
+        nodes = 0
     if scalar is None or payload is None:
         return None
     return PositionEval(

@@ -8,6 +8,7 @@ import pytest
 
 from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
     DEFAULT_GAMES_PER_PLAYER_CAP,
+    DEFAULT_RECORDS_PER_BUCKET_CAP,
     estimated_duration_seconds,
     lichess_speed_from_duration,
     parse_time_control,
@@ -38,6 +39,7 @@ def _sample(
     convert_rating=_identity_convert,
     seed: int = 7,
     games_per_player_cap: int = DEFAULT_GAMES_PER_PLAYER_CAP,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
     workers: int = 1,
 ):
     return sample_lichess_dump(
@@ -47,12 +49,14 @@ def _sample(
         convert_rating=convert_rating,
         seed=seed,
         games_per_player_cap=games_per_player_cap,
+        records_cap=records_cap,
         workers=workers,
     )
 
 
 def test_default_cap_is_named_constant() -> None:
     assert DEFAULT_GAMES_PER_PLAYER_CAP == 40
+    assert DEFAULT_RECORDS_PER_BUCKET_CAP == 100_000
 
 
 def test_lichess_duration_speed_bands() -> None:
@@ -167,6 +171,7 @@ def test_manifest_contains_required_fields() -> None:
     assert manifest["games_kept"] == len({record.game_id for record in sample.records})
     assert manifest["players_kept"] == len(manifest["per_player_counts"])
     assert manifest["games_per_player_cap"] == DEFAULT_GAMES_PER_PLAYER_CAP
+    assert manifest["records_cap"] == DEFAULT_RECORDS_PER_BUCKET_CAP
     assert "Alice" in manifest["per_player_counts"]
 
 
@@ -201,6 +206,14 @@ def test_sample_logs_start_and_done(caplog: pytest.LogCaptureFixture) -> None:
     messages = [record.getMessage() for record in caplog.records]
     assert any(message.startswith("Dump sample start ") for message in messages)
     assert any(message.startswith("Dump sample done ") for message in messages)
+
+
+def test_records_cap_bounds_kept_labeled_sides() -> None:
+    sample = _sample(records_cap=3)
+    assert len(sample.records) == 3
+    assert sample.manifest["records_cap"] == 3
+    again = _sample(records_cap=3)
+    assert again.records == sample.records
 
 
 def test_unknown_bucket_and_speed_are_rejected() -> None:

@@ -33,6 +33,7 @@ from chess_teacher.pipelines.preprocessing.transformations import (
     ExtractGameMetadataTransformation,
     ExtractPlayersAndResultTransformation,
     FilterGamesWithPGNTransformation,
+    UseLabeledPlayerTransformation,
 )
 from chess_teacher.platform.account import Account
 from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
@@ -94,6 +95,7 @@ class RawGamesToGamesStep(TransformStep):
                 RenameColumnsTransformation({"pgn": "raw_pgn"}),
                 ExtractGameMetadataTransformation(),
                 ApplyLichessOpeningNameTransformation(),
+                UseLabeledPlayerTransformation(),
                 ExtractPlayersAndResultTransformation(),
                 CleanPGNTransformation(),
                 JoinWithTableTransformation(

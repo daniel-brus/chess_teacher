@@ -320,11 +320,12 @@ def test_game_over_white_pov_checkmate_white_wins() -> None:
 def _install_eval_service(
     monkeypatch: pytest.MonkeyPatch,
     compute_scalar,
+    compute_candidates=None,
 ) -> None:
     service = PositionEvalService(
         store=MemoryEvalStore(),
         compute_scalar=compute_scalar,
-        compute_candidates=lambda _fen, _nodes: {"e2e4": 0.0},
+        compute_candidates=compute_candidates or (lambda _fen, _nodes: {"e2e4": 0.0}),
         max_ply=64,
         n_workers=1,
     )
@@ -376,6 +377,25 @@ def test_stockfish_engine_game_over_without_active_engine() -> None:
     engine = StockfishEngine(path="nonexistent-path")
     score = engine.evaluate_white_pov_pawns(_CHECKMATE_WHITE_WINS)
     assert score == pytest.approx(100.0)
+
+
+def test_stockfish_evaluation_skips_candidates_for_after_only_fens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate_calls: list[str] = []
+
+    def compute_candidates(fen: str, _nodes: int) -> dict[str, float]:
+        candidate_calls.append(fen)
+        return {"e2e4": 0.0}
+
+    _install_eval_service(monkeypatch, lambda _fen: 0.0, compute_candidates)
+    df = pl.DataFrame({
+        "fen_before": [_START, _AFTER_E4],
+        "fen_after": [_AFTER_E4, _WHITE_UP_PAWN],
+    })
+    StockfishEvaluationTransformation(depth=20, stockfish_path="fake", n_workers=1).transform(df)
+    assert set(candidate_calls) == {_START, _AFTER_E4}
+    assert _WHITE_UP_PAWN not in candidate_calls
 
 
 def test_stockfish_evaluation_handles_checkmate_fen(monkeypatch: pytest.MonkeyPatch) -> None:

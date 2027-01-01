@@ -47,6 +47,9 @@ def test_sampled_game_becomes_a_lichess_raw_row() -> None:
     payload = lichess_record_from_sample(record)
     assert isinstance(raw, DumpRawGame)
     assert raw.account_id == account.account_id
-    assert payload["id"] == "abcd1234"
+    assert payload["id"] == "abcd1234:white"
+    assert payload["label_side"] == "white"
+    assert payload["label_player"] == "alice"
+    assert raw.platform_game_id == "abcd1234:white"
     assert '"pgn"' in raw.raw_response
     assert '"initial": 180' in raw.raw_response

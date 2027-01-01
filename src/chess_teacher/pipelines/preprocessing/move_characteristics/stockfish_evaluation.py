@@ -34,6 +34,7 @@ class StockfishEvaluationTransformation(FenCharacteristicTransformation):
         self.depth = depth
         self.stockfish_path = stockfish_path or get_stockfish_path()
         self._fen_ply: dict[str, int | None] = {}
+        self._before_epds: set[str] = set()
         self._worker_init_kwargs = {
             "depth": self.depth,
             "stockfish_path": self.stockfish_path,
@@ -49,13 +50,26 @@ class StockfishEvaluationTransformation(FenCharacteristicTransformation):
             fen,
             _resolve_ply(row, fen, self._fen_ply),
             eval_depth=self.depth,
-            candidate_nodes=CANDIDATE_STOCKFISH_NODES,
+            candidate_nodes=self._candidate_nodes_for(fen),
         )
         return result.eval_white_pov
 
     def transform(self, df: pl.DataFrame) -> pl.DataFrame:
         self._fen_ply = _min_ply_by_epd(df)
+        self._before_epds = {
+            epd
+            for fen in df["fen_before"].cast(pl.Utf8).to_list()
+            if (epd := _safe_epd(str(fen))) is not None
+        }
         return super().transform(df)
+
+    def _candidate_nodes_for(self, fen: str) -> int:
+        if not self._before_epds:
+            return CANDIDATE_STOCKFISH_NODES
+        epd = _safe_epd(fen)
+        if epd is not None and epd in self._before_epds:
+            return CANDIDATE_STOCKFISH_NODES
+        return 0
 
     def _evaluate_unique_fens(self, unique_fens: list[str]) -> dict[str, float]:
         requests = [
@@ -63,7 +77,7 @@ class StockfishEvaluationTransformation(FenCharacteristicTransformation):
                 fen,
                 ply=_ply_for_fen(fen, self._fen_ply),
                 eval_depth=self.depth,
-                candidate_nodes=CANDIDATE_STOCKFISH_NODES,
+                candidate_nodes=self._candidate_nodes_for(fen),
             )
             for fen in unique_fens
         ]

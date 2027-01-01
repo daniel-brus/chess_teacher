@@ -256,6 +256,55 @@ def test_evaluate_reuses_supplied_engine() -> None:
     assert calls == [f"scalar:{_START}", "cand:1000"]
 
 
+def test_scalar_only_request_skips_candidate_search() -> None:
+    cand_calls: list[str] = []
+    service = PositionEvalService(
+        store=MemoryEvalStore(),
+        compute_scalar=lambda _fen: 0.2,
+        compute_candidates=lambda fen, _nodes: cand_calls.append(fen) or {"e2e4": 0.0},
+        max_ply=32,
+        n_workers=1,
+    )
+    result = service.evaluate(_START, ply=2, eval_depth=12, candidate_nodes=0)
+    assert result.eval_white_pov == pytest.approx(0.2)
+    assert result.candidates == {}
+    assert result.candidate_nodes == 0
+    assert cand_calls == []
+
+
+def test_scalar_only_row_upgrades_when_candidates_are_requested() -> None:
+    cand_calls: list[int] = []
+    service = PositionEvalService(
+        store=MemoryEvalStore(),
+        compute_scalar=lambda _fen: 0.2,
+        compute_candidates=lambda _fen, nodes: cand_calls.append(nodes) or {"e2e4": 0.1},
+        max_ply=32,
+        n_workers=1,
+    )
+    service.evaluate(_START, ply=2, eval_depth=12, candidate_nodes=0)
+    upgraded = service.evaluate(_START, ply=2, eval_depth=12, candidate_nodes=50_000)
+    assert cand_calls == [50_000]
+    assert upgraded.candidate_nodes == 50_000
+    assert upgraded.candidate_evals["e2e4"] == pytest.approx(0.1)
+
+
+def test_grouped_before_request_keeps_candidates() -> None:
+    cand_calls: list[str] = []
+    after = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    service = PositionEvalService(
+        store=MemoryEvalStore(),
+        compute_scalar=lambda _fen: 0.0,
+        compute_candidates=lambda fen, _nodes: cand_calls.append(fen) or {"e7e5": 0.0},
+        max_ply=32,
+        n_workers=1,
+    )
+    service.evaluate_many([
+        FenEvalRequest(after, ply=1, eval_depth=12, candidate_nodes=0),
+        FenEvalRequest(after, ply=2, eval_depth=12, candidate_nodes=1000),
+    ])
+    assert cand_calls == [after]
+
+
 def test_production_eval_call_sites_go_through_the_service() -> None:
     allowed = {
         "pipelines/fen_eval_cache/service.py",

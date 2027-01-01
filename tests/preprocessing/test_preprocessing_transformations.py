@@ -6,6 +6,8 @@ import pytest
 
 from chess_teacher.pipelines.preprocessing.transformations import (
     ExpandRawResponseTransformation,
+    ExtractPlayersAndResultTransformation,
+    UseLabeledPlayerTransformation,
     _stringify_mixed_type_fields,
 )
 from chess_teacher.utils.exception_utils import TransformationError
@@ -145,3 +147,36 @@ def test_expand_raw_response_requires_column() -> None:
     df = pl.DataFrame({"game_id": ["g1"]})
     with pytest.raises(TransformationError, match="raw_response"):
         ExpandRawResponseTransformation().transform(df)
+
+
+def _lichess_players(white: str, black: str) -> dict[str, object]:
+    return {
+        "white": {"user": {"name": white}, "rating": 1500},
+        "black": {"user": {"name": black}, "rating": 1480},
+    }
+
+
+def test_labeled_player_replaces_dump_bucket_username() -> None:
+    df = pl.DataFrame({
+        "username": ["blitz_1300_1600"],
+        "platform": ["Lichess"],
+        "label_player": ["Alice"],
+        "players": [_lichess_players("Alice", "Bob")],
+        "status": ["resign"],
+        "winner": ["white"],
+        "raw_pgn": ['[Result "1-0"]\n\n1. e4 1-0\n'],
+    })
+    labeled = UseLabeledPlayerTransformation().transform(df)
+    assert labeled["username"][0] == "Alice"
+    extracted = ExtractPlayersAndResultTransformation().transform(labeled)
+    assert extracted["color"][0] == "white"
+
+
+def test_live_username_is_unchanged_without_label_player() -> None:
+    df = pl.DataFrame({
+        "username": ["Alice"],
+        "platform": ["Lichess"],
+        "players": [_lichess_players("Alice", "Bob")],
+    })
+    result = UseLabeledPlayerTransformation().transform(df)
+    assert result["username"][0] == "Alice"
