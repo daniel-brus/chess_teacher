@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from unittest.mock import MagicMock
 
 import polars as pl
 import pytest
 
 from chess_teacher.pipelines.ingestion.pipeline_steps import LoadIngestedFilesToDB
+from chess_teacher.pipelines.ingestion.transformations import ExtractFileMetadataTransformation
 from chess_teacher.pipelines.modes import (
     PIPELINE_MODES,
     PipelineMode,
@@ -192,8 +193,14 @@ def test_load_ingested_empty_source_skips_save(monkeypatch: pytest.MonkeyPatch) 
     assert saved == []
 
 
-def test_load_ingested_transform_save_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Full step.run with canned ingested rows; Account join mocked."""
+@pytest.mark.parametrize(
+    ("mode", "folder"),
+    [(mode, folder) for mode in PIPELINE_MODES for folder in ingestion_load_source_folders(mode)],
+)
+def test_load_ingested_transform_save_happy_path(
+    monkeypatch: pytest.MonkeyPatch, mode: PipelineMode, folder: StorageFolder
+) -> None:
+    """Full step.run with canned rows from every folder a mode reads; Account join mocked."""
     monkeypatch.setattr(
         "chess_teacher.utils.pipeline_utils.transformations.get_db_client",
         lambda: MagicMock(),
@@ -206,9 +213,9 @@ def test_load_ingested_transform_save_happy_path(monkeypatch: pytest.MonkeyPatch
 
     storage = MagicMock()
     storage.list_keys.return_value = []
-    step = LoadIngestedFilesToDB(mode=PipelineMode.INCREMENTAL, storage=storage)
+    step = LoadIngestedFilesToDB(mode=mode, storage=storage)
 
-    source_key = _key("ingested")
+    source_key = _key(folder)
     source_df = pl.DataFrame({
         "id": ["lich-1", "lich-2"],
         "status": ["resign", "mate"],
@@ -267,4 +274,17 @@ def test_load_ingested_transform_save_happy_path(monkeypatch: pytest.MonkeyPatch
     assert out["platform_game_id"].to_list() == ["lich-1", "lich-2"]
     assert out["raw_response"].null_count() == 0
     assert "game_id" in out.columns
-    assert step.merge_strategy == MergeStrategy.upsert()
+    assert step.merge_strategy == ingestion_load_merge_strategy(mode)
+
+
+@pytest.mark.parametrize("folder", ["ingested", "failed", "processed"])
+@pytest.mark.parametrize("prefix", ["", "chess-teacher/"])
+def test_parse_source_file_path_accepts_all_storage_folders(folder: str, prefix: str) -> None:
+    parse = ExtractFileMetadataTransformation._parse_source_file_path
+    assert parse(f"{prefix}{folder}/{_ACCOUNT_ID}/2024/06/01/a.jsonl") == {
+        "account_id": _ACCOUNT_ID,
+        "ingestion_date": date(2024, 6, 1),
+        "file_name": "a.jsonl",
+    }
+    # Non-standard date layout goes through the fallback parser.
+    assert parse(f"{prefix}{folder}/{_ACCOUNT_ID}/2024/6/1/a.jsonl")["account_id"] == _ACCOUNT_ID
