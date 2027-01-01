@@ -320,11 +320,12 @@ def test_game_over_white_pov_checkmate_white_wins() -> None:
 def _install_eval_service(
     monkeypatch: pytest.MonkeyPatch,
     compute_scalar,
+    compute_candidates=None,
 ) -> None:
     service = PositionEvalService(
         store=MemoryEvalStore(),
         compute_scalar=compute_scalar,
-        compute_candidates=lambda _fen, _nodes: {"e2e4": 0.0},
+        compute_candidates=compute_candidates or (lambda _fen, _nodes: {"e2e4": 0.0}),
         max_ply=64,
         n_workers=1,
     )
@@ -342,8 +343,6 @@ def test_stockfish_evaluation_transformation_mocked(monkeypatch: pytest.MonkeyPa
         evaluate_calls.append(fen)
         if fen == _START:
             return 0.2
-        if fen == _AFTER_E4:
-            return 0.05
         return None
 
     _install_eval_service(monkeypatch, compute_scalar)
@@ -351,9 +350,9 @@ def test_stockfish_evaluation_transformation_mocked(monkeypatch: pytest.MonkeyPa
         depth=20, stockfish_path="fake", n_workers=1
     ).transform(_sample_moves_df())
     assert result["evaluation_before"][0] == pytest.approx(0.2)
-    assert result["evaluation_after"][0] == pytest.approx(0.05)
-    assert result["evaluation_delta"][0] == pytest.approx(-0.15)
-    assert set(evaluate_calls) == {_START, _AFTER_E4}
+    assert result["evaluation_after"][0] is None
+    assert result["evaluation_delta"][0] is None
+    assert evaluate_calls == [_START]
 
 
 def test_stockfish_evaluation_dedupes_shared_fens(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -365,11 +364,14 @@ def test_stockfish_evaluation_dedupes_shared_fens(monkeypatch: pytest.MonkeyPatc
 
     _install_eval_service(monkeypatch, compute_scalar)
     df = pl.DataFrame({
-        "fen_before": [_START, _AFTER_E4],
+        "fen_before": [_START, _START],
         "fen_after": [_AFTER_E4, _WHITE_UP_PAWN],
     })
-    StockfishEvaluationTransformation(depth=20, stockfish_path="fake", n_workers=1).transform(df)
-    assert set(evaluate_calls) == {_START, _AFTER_E4, _WHITE_UP_PAWN}
+    result = StockfishEvaluationTransformation(
+        depth=20, stockfish_path="fake", n_workers=1
+    ).transform(df)
+    assert evaluate_calls == [_START]
+    assert result["evaluation_before"].to_list() == [0.0, 0.0]
 
 
 def test_stockfish_engine_game_over_without_active_engine() -> None:
@@ -378,7 +380,28 @@ def test_stockfish_engine_game_over_without_active_engine() -> None:
     assert score == pytest.approx(100.0)
 
 
-def test_stockfish_evaluation_handles_checkmate_fen(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stockfish_evaluation_requests_candidates_for_before_fens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate_calls: list[str] = []
+
+    def compute_candidates(fen: str, _nodes: int) -> dict[str, float]:
+        candidate_calls.append(fen)
+        return {"e2e4": 0.0}
+
+    _install_eval_service(monkeypatch, lambda _fen: 0.0, compute_candidates)
+    df = pl.DataFrame({
+        "fen_before": [_START, _AFTER_E4],
+        "fen_after": [_AFTER_E4, _WHITE_UP_PAWN],
+    })
+    StockfishEvaluationTransformation(depth=20, stockfish_path="fake", n_workers=1).transform(df)
+    assert set(candidate_calls) == {_START, _AFTER_E4}
+    assert _WHITE_UP_PAWN not in candidate_calls
+
+
+def test_stockfish_evaluation_skips_checkmate_after_fen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     def compute_scalar(fen: str) -> float | None:
         if fen == _CHECKMATE_WHITE_WINS:
             return game_over_white_pov_pawns(chess.Board(fen))
@@ -392,5 +415,5 @@ def test_stockfish_evaluation_handles_checkmate_fen(monkeypatch: pytest.MonkeyPa
     result = StockfishEvaluationTransformation(
         depth=20, stockfish_path="fake", n_workers=1
     ).transform(df)
-    assert result["evaluation_after"][0] == pytest.approx(100.0)
-    assert result["evaluation_delta"][0] == pytest.approx(100.0)
+    assert result["evaluation_before"][0] == pytest.approx(0.0)
+    assert result["evaluation_after"][0] is None

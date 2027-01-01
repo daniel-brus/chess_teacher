@@ -8,6 +8,7 @@ PAYLOAD_KEY_DEPTH = "depth"
 PAYLOAD_KEY_NODES = "num_nodes"
 PAYLOAD_KEY_METHOD = "method"
 PAYLOAD_KEY_EVALS = "evals_white_pov"
+PAYLOAD_KEY_ENGINE = "engine"
 CANDIDATE_SEARCH_METHOD = "multipv_nodes"
 
 
@@ -17,13 +18,17 @@ def build_candidate_payload(
     depth: int,
     num_nodes: int,
     method: str = CANDIDATE_SEARCH_METHOD,
+    engine: str | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         PAYLOAD_KEY_DEPTH: int(depth),
         PAYLOAD_KEY_METHOD: method,
         PAYLOAD_KEY_EVALS: {str(key): float(value) for key, value in evals_white_pov.items()},
         PAYLOAD_KEY_NODES: int(num_nodes),
     }
+    if engine:
+        payload[PAYLOAD_KEY_ENGINE] = engine
+    return payload
 
 
 def payload_evals(payload: dict[str, Any] | None) -> dict[str, float]:

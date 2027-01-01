@@ -31,7 +31,9 @@ def ensure_dump_account(db_client: DatabaseClient, *, speed: str, bucket: str) -
 def lichess_record_from_sample(record: SampledGameRecord) -> dict[str, object]:
     """Lichess JSON the existing ingestion loader already knows how to read."""
     return {
-        "id": record.game_id,
+        "id": f"{record.game_id}:{record.label_side}",
+        "label_side": record.label_side,
+        "label_player": record.label_player,
         "rated": True,
         "variant": "standard",
         "speed": record.speed,
@@ -57,9 +59,9 @@ def raw_game_from_sample(record: SampledGameRecord, account: DumpAccount) -> Dum
     return DumpRawGame(
         game_id=DumpRawGame.generate_id({
             "account_id": account.account_id,
-            "platform_game_id": record.game_id,
+            "platform_game_id": f"{record.game_id}:{record.label_side}",
         }),
-        platform_game_id=record.game_id,
+        platform_game_id=f"{record.game_id}:{record.label_side}",
         account_id=account.account_id,
         raw_response=json.dumps(payload),
         source_file="lichess-dump",

@@ -30,7 +30,7 @@ Ingested games and live games are the same: a request is a request. Hot means th
 | `candidate_nodes` | how strong that MultiPV is |
 | `last_used` | touched on every hit / write |
 
-Switching engine: overwrite or `TRUNCATE`. One position, one result.
+Switching engine: one position, one result. `engine` holds the version (for example `stockfish-19`). Rows from another version count as misses and are overwritten when recomputed. The candidate payload carries the same `engine` value; payloads without it predate Stockfish 19.
 
 Capacity **10_000**. On insert past the cap, delete the oldest `last_used`.
 

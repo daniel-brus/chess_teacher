@@ -1,4 +1,4 @@
-"""Child processes the HTTP server starts. None of this runs in unit tests."""
+"""Child processes the HTTP server starts."""
 
 from __future__ import annotations
 
@@ -7,12 +7,17 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
 
 from chess_teacher.pipelines.neural_network.worker.engine_batch import load_training_batch
-from chess_teacher.pipelines.neural_network.worker.engine_worker_log import engine_log_sink
+from chess_teacher.pipelines.neural_network.worker.engine_worker_log import (
+    EngineLogSink,
+    engine_log_sink,
+)
+from chess_teacher.utils.engine_worker.client import EVALUATE_DEADLINE_S
 from chess_teacher.utils.engine_worker.transfer import download_url, upload_put
 from chess_teacher.utils.logging import get_logger
 from chess_teacher.utils.pipeline_utils.step_process import StepProcess
@@ -21,6 +26,15 @@ logger = get_logger()
 
 _TRAIN: StepProcess | None = None
 _PLAY: subprocess.Popen[str] | None = None
+_EVAL: _EvalChild | None = None
+_EVAL_LOCK = threading.Lock()
+# Below the client deadline, so a hang always ends as a worker failure.
+_EVAL_TIMEOUT_S = EVALUATE_DEADLINE_S - 120
+# Longer than the pool's own idle timeout, so engines stop cleanly first.
+_EVAL_IDLE_S = 5 * 60
+_EVAL_LOG_DRAIN_S = 2.0
+_EVAL_LOG_MARKER = "@@eval-log-end@@"
+_EVAL_COMMAND = [sys.executable, "-m", "chess_teacher.pipelines.fen_eval_cache.eval_worker"]
 
 
 def train_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -89,16 +103,164 @@ def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, 
         return {"metrics": _metrics_json(scored_one)}
 
 
+class _EvalChild:
+    """One long-lived eval process whose stderr follows the current job."""
+
+    def __init__(self) -> None:
+        self.process: subprocess.Popen[str] = subprocess.Popen(
+            _EVAL_COMMAND,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        self.sink: EngineLogSink | None = None
+        self.idle_timer: threading.Timer | None = None
+        self._marker = ""
+        self._drained = threading.Event()
+        threading.Thread(target=self._read_stderr, name="engine-eval-stderr", daemon=True).start()
+
+    def alive(self) -> bool:
+        return self.process.poll() is None
+
+    def call(
+        self, jobs: list[Any], sink: EngineLogSink | None, engine: str | None = None
+    ) -> dict[str, Any]:
+        self.cancel_idle()
+        self._marker = f"{_EVAL_LOG_MARKER}{uuid.uuid4().hex}"
+        self._drained.clear()
+        self.sink = sink
+        try:
+            reply = self._exchange({"jobs": jobs, "engine": engine, "log_marker": self._marker})
+            self._drained.wait(_EVAL_LOG_DRAIN_S)
+            return reply
+        finally:
+            self.sink = None
+
+    def arm_idle(self) -> None:
+        self.idle_timer = threading.Timer(_EVAL_IDLE_S, _expire_eval_child, args=(self,))
+        self.idle_timer.daemon = True
+        self.idle_timer.start()
+
+    def cancel_idle(self) -> None:
+        if self.idle_timer is not None:
+            self.idle_timer.cancel()
+            self.idle_timer = None
+
+    def stop(self) -> None:
+        self.cancel_idle()
+        if self.alive():
+            try:
+                _write(self.process, {"op": "shutdown"})
+                self.process.wait(timeout=5)
+            except Exception:
+                self.kill()
+
+    def kill(self) -> None:
+        self.cancel_idle()
+        if self.alive():
+            self.process.kill()
+            self.process.wait(timeout=5)
+
+    def _read_stderr(self) -> None:
+        assert self.process.stderr is not None
+        for raw in iter(self.process.stderr.readline, ""):
+            text = raw.rstrip("\r\n")
+            if text.startswith(_EVAL_LOG_MARKER):
+                if text == self._marker:
+                    self._drained.set()
+                continue
+            sink = self.sink
+            if text and sink is not None:
+                sink(text)
+        self._drained.set()
+
+    def _exchange(self, message: dict[str, Any]) -> dict[str, Any]:
+        stdout = self.process.stdout
+        if stdout is None:
+            raise RuntimeError("evaluate worker stdout is closed")
+        box: dict[str, Any] = {}
+
+        def _talk() -> None:
+            # The write is inside the timeout too: a large chunk can fill the pipe.
+            try:
+                _write(self.process, message)
+                box["line"] = stdout.readline()
+            except (OSError, ValueError) as exc:
+                box["error"] = exc
+
+        talker = threading.Thread(target=_talk, name="engine-eval-io", daemon=True)
+        talker.start()
+        talker.join(_EVAL_TIMEOUT_S)
+        if talker.is_alive():
+            raise RuntimeError("evaluate worker timed out")
+        line = box.get("line", "")
+        if not line:
+            raise RuntimeError("evaluate worker exited") from box.get("error")
+        loaded = json.loads(line)
+        if not isinstance(loaded, dict):
+            raise RuntimeError("evaluate worker returned an invalid line")
+        return loaded
+
+
 def evaluate_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """One long-lived eval child. Engines stay warm between batches."""
     del op
-    completed = _run_module(
-        "chess_teacher.pipelines.fen_eval_cache.eval_worker",
-        payload,
-        timeout=30 * 60,
-    )
-    if not isinstance(completed, dict):
+    global _EVAL
+    with _EVAL_LOCK:
+        if _EVAL is None or not _EVAL.alive():
+            if _EVAL is not None:
+                _EVAL.cancel_idle()
+            _EVAL = _EvalChild()
+        child = _EVAL
+        try:
+            reply = child.call(
+                payload.get("jobs") or [], engine_log_sink.get(), payload.get("engine")
+            )
+        except Exception:
+            _EVAL = None
+            child.kill()
+            raise
+        if not reply.get("ok"):
+            # The pool already retried on a fresh engine. Start the next job clean.
+            _EVAL = None
+            child.stop()
+            raise RuntimeError(str(reply.get("error") or "evaluate worker failed"))
+        child.arm_idle()
+    results = reply.get("results")
+    if not isinstance(results, list):
         raise RuntimeError("evaluate worker returned an invalid body")
-    return completed
+    return {"results": results, "engine": reply.get("engine")}
+
+
+def _expire_eval_child(child: _EvalChild) -> None:
+    global _EVAL
+    with _EVAL_LOCK:
+        if _EVAL is not child or child.idle_timer is not threading.current_thread():
+            return
+        _EVAL = None
+        child.stop()
+
+
+def evaluate_runner_close() -> None:
+    """Stop the eval child. A batch still running is aborted."""
+    global _EVAL
+    if _EVAL_LOCK.acquire(blocking=False):
+        try:
+            child, _EVAL = _EVAL, None
+            if child is not None:
+                child.stop()
+        finally:
+            _EVAL_LOCK.release()
+        return
+    child = _EVAL
+    if child is not None:
+        child.kill()
+
+
+evaluate_runner.close = evaluate_runner_close  # type: ignore[attr-defined]
 
 
 def strength_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:

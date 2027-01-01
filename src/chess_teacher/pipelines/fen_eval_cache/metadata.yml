@@ -16,7 +16,7 @@ tables:
       - name: engine
         data_type: text
         nullable: false
-        comment: Engine family that produced this row (e.g. stockfish)
+        comment: Engine version that produced this row (e.g. stockfish-19). Other versions are ignored
       - name: eval_white_pov
         data_type: double precision
         nullable: false
@@ -28,7 +28,7 @@ tables:
       - name: candidates
         data_type: jsonb
         nullable: false
-        comment: MultiPV payload (depth, num_nodes, method, evals_white_pov)
+        comment: MultiPV payload (depth, num_nodes, method, engine, evals_white_pov)
       - name: candidate_nodes
         data_type: integer
         nullable: false

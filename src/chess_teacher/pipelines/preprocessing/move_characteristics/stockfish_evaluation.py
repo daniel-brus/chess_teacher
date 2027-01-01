@@ -18,7 +18,11 @@ from chess_teacher.utils.exception_utils import TransformationError
 
 
 class StockfishEvaluationTransformation(FenCharacteristicTransformation):
-    """Stockfish centipawn/mate evaluation in pawns from white's perspective."""
+    """Stockfish centipawn/mate evaluation in pawns from white's perspective.
+
+    Only ``fen_before`` is searched. ``evaluation_after`` and ``evaluation_delta``
+    are left NULL on newer rows because nothing uses them.
+    """
 
     characteristic_name = "evaluation"
 
@@ -54,8 +58,31 @@ class StockfishEvaluationTransformation(FenCharacteristicTransformation):
         return result.eval_white_pov
 
     def transform(self, df: pl.DataFrame) -> pl.DataFrame:
+        if "fen_before" not in df.columns:
+            raise TransformationError(
+                "StockfishEvaluationTransformation requires column 'fen_before'."
+            )
+        if df.height == 0:
+            return df
+
         self._fen_ply = _min_ply_by_epd(df)
-        return super().transform(df)
+        before = [str(fen) for fen in df["fen_before"].cast(pl.Utf8).to_list()]
+        unique_fens = list(dict.fromkeys(before))
+        try:
+            scores = self._evaluate_unique_fens(unique_fens)
+        except TransformationError:
+            raise
+        except Exception as exc:
+            raise TransformationError(
+                f"Failed to compute {self.characteristic_name} characteristic: {exc}"
+            ) from exc
+        return df.with_columns(
+            pl.Series(self.before_column(), [scores[fen] for fen in before], dtype=pl.Float64),
+            # Unused columns, kept NULL until they are dropped. Writing NULL also
+            # clears stale values when an older row is reprocessed.
+            pl.lit(None, dtype=pl.Float64).alias(self.after_column()),
+            pl.lit(None, dtype=pl.Float64).alias(self.delta_column()),
+        )
 
     def _evaluate_unique_fens(self, unique_fens: list[str]) -> dict[str, float]:
         requests = [
@@ -104,12 +131,9 @@ def _min_ply_by_epd(df: pl.DataFrame) -> dict[str, int | None]:
     if "ply" not in df.columns:
         return {}
     plies = [int(ply) for ply in df["ply"].to_list()]
-    fens = [str(fen) for fen in df["fen_before"].to_list()] + [
-        str(fen) for fen in df["fen_after"].to_list()
-    ]
-    fen_plies = plies + plies
+    fens = [str(fen) for fen in df["fen_before"].to_list()]
     out: dict[str, int | None] = {}
-    for fen, ply in zip(fens, fen_plies, strict=True):
+    for fen, ply in zip(fens, plies, strict=True):
         epd = _safe_epd(fen)
         if epd is None:
             continue

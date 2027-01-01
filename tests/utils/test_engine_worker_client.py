@@ -50,6 +50,23 @@ def test_health_logs_the_laptop_build(caplog: pytest.LogCaptureFixture) -> None:
     assert "Engine worker health build_id=0.19.9 direct_inputs=True" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("op", "interval"),
+    [("evaluate_positions", 5.0), ("strength_match", 15.0)],
+)
+def test_run_polls_eval_jobs_faster(op: str, interval: float) -> None:
+    sleeps: list[float] = []
+    client = EngineWorkerClient("http://laptop.example", "secret", sleep=sleeps.append)
+    replies = iter([
+        {"job_id": "job-1"},
+        {"state": "running"},
+        {"state": "succeeded", "result": {"ok": True}},
+    ])
+    client._request = lambda *_a, **_k: next(replies)  # type: ignore[method-assign]
+    assert client.run(op, {}) == {"ok": True}
+    assert sleeps == [interval]
+
+
 def test_wait_retries_a_transient_poll_timeout() -> None:
     client = EngineWorkerClient(
         "http://laptop.example",

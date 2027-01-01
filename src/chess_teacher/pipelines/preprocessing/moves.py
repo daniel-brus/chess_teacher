@@ -44,6 +44,7 @@ class MoveCharacteristics(TableDataClass):
     move_id: str
     game_id: str
     account_id: str
+    # evaluation_after and evaluation_delta are NULL on newer rows: nothing uses them.
     evaluation_after: float | None = None
     evaluation_before: float | None = None
     evaluation_delta: float | None = None
@@ -113,7 +114,7 @@ class MoveCharacteristics(TableDataClass):
 
     # Stockfish-backed columns filled by EnrichExpensiveMoveCharacteristicsStep.
     _EXPENSIVE_NULLABLE_COLUMNS: ClassVar[tuple[str, ...]] = (
-        "evaluation_after",
+        "evaluation_before",
         "candidate_evaluations",
     )
 
@@ -137,7 +138,7 @@ class MoveCharacteristics(TableDataClass):
 
     def is_expensive_complete(self) -> bool:
         """True when Stockfish evaluation and candidate_evaluations are both present."""
-        return self.evaluation_after is not None and self.candidate_evaluations is not None
+        return self.evaluation_before is not None and self.candidate_evaluations is not None
 
     @classmethod
     def _coerce_field_value(cls, field_name: str, value: Any) -> Any:

@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import sys
 import tempfile
 import threading
@@ -405,7 +406,7 @@ class TestConsoleFormatter:
 
         result = formatter.format(record)
 
-        assert "2026-" in result  # Year should be in output
+        assert re.search(r"\d{4}-\d{2}-\d{2}", result)  # Date should be in output
         assert "UTC" in result  # Should show UTC
 
     def test_format_includes_level(self):

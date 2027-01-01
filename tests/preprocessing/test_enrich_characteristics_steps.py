@@ -21,10 +21,10 @@ from chess_teacher.utils.pipeline_utils.pipeline_base import PipelineContext
 def test_sql_expensive_complete_and_incomplete() -> None:
     complete = MoveCharacteristics.sql_expensive_complete("mc")
     incomplete = MoveCharacteristics.sql_expensive_incomplete("mc")
-    assert "mc.evaluation_after IS NOT NULL" in complete
+    assert "mc.evaluation_before IS NOT NULL" in complete
     assert "mc.candidate_evaluations IS NOT NULL" in complete
     assert " AND " in complete
-    assert "mc.evaluation_after IS NULL" in incomplete
+    assert "mc.evaluation_before IS NULL" in incomplete
     assert "mc.candidate_evaluations IS NULL" in incomplete
     assert incomplete.startswith("(") and incomplete.endswith(")")
 
@@ -36,14 +36,14 @@ def test_is_expensive_complete() -> None:
         move_id="m1",
         game_id="g1",
         account_id="a1",
-        evaluation_after=0.5,
+        evaluation_before=0.5,
     )
     assert partial.is_expensive_complete() is False
     complete = MoveCharacteristics(
         move_id="m1",
         game_id="g1",
         account_id="a1",
-        evaluation_after=0.5,
+        evaluation_before=0.5,
         candidate_evaluations={"version": 1, "evals": {}},
     )
     assert complete.is_expensive_complete() is True
@@ -98,7 +98,7 @@ def test_expensive_load_filters_incomplete_in_incremental() -> None:
     assert db_client.exists.called
     assert len(captured_sql) == 1
     assert "FROM" in captured_sql[0] and "move_characteristics" in captured_sql[0]
-    assert "evaluation_after IS NULL" in captured_sql[0]
+    assert "evaluation_before IS NULL" in captured_sql[0]
     assert "candidate_evaluations IS NULL" in captured_sql[0]
     assert "acct-1" in captured_sql[0]
     assert 'ORDER BY mc."move_id"' in captured_sql[0]
@@ -151,7 +151,7 @@ def test_expensive_load_skips_incomplete_filter_on_reprocess() -> None:
     df = step._load_records(db_client, context)
     assert df.height == 0
     db_client.exists.assert_not_called()
-    assert "evaluation_after IS NULL" not in captured_sql[0]
+    assert "evaluation_before IS NULL" not in captured_sql[0]
     assert "acct-1" in captured_sql[0]
 
 

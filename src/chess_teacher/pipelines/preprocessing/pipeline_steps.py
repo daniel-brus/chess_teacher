@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import polars as pl
 
+from chess_teacher.pipelines.fen_eval_cache.service import close_position_eval_engines
 from chess_teacher.pipelines.ingestion.raw_games import RawGame
 from chess_teacher.pipelines.modes import PipelineMode, preprocessing_transform_config
 from chess_teacher.pipelines.preprocessing.games import Game
@@ -33,6 +34,7 @@ from chess_teacher.pipelines.preprocessing.transformations import (
     ExtractGameMetadataTransformation,
     ExtractPlayersAndResultTransformation,
     FilterGamesWithPGNTransformation,
+    UseLabeledPlayerTransformation,
 )
 from chess_teacher.platform.account import Account
 from chess_teacher.utils.db.client import DatabaseClient, MergeStrategy
@@ -94,6 +96,7 @@ class RawGamesToGamesStep(TransformStep):
                 RenameColumnsTransformation({"pgn": "raw_pgn"}),
                 ExtractGameMetadataTransformation(),
                 ApplyLichessOpeningNameTransformation(),
+                UseLabeledPlayerTransformation(),
                 ExtractPlayersAndResultTransformation(),
                 CleanPGNTransformation(),
                 JoinWithTableTransformation(
@@ -362,6 +365,13 @@ class EnrichExpensiveMoveCharacteristicsStep(TransformStep):
             merge_strategy=MergeStrategy.upsert(),
             batch_size=_PREPROCESS_MOVE_BATCH_SIZE,
         )
+
+    def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
+        try:
+            super().run(db_client, context)
+        finally:
+            # Training often follows in this process and needs the memory.
+            close_position_eval_engines()
 
     def _load_records(
         self,

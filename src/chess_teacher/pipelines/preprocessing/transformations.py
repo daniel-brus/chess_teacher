@@ -571,6 +571,24 @@ class ExtractGameMetadataTransformation(DataFrameTransformation):
         return df
 
 
+class UseLabeledPlayerTransformation(DataFrameTransformation):
+    """Use a dump row's labeled player as the account username when present.
+
+    Live games have no ``label_player`` column, so this leaves their username alone.
+    """
+
+    def transform(self, df: pl.DataFrame) -> pl.DataFrame:
+        if "label_player" not in df.columns or "username" not in df.columns:
+            return df
+        labeled = pl.col("label_player").cast(pl.Utf8)
+        return df.with_columns(
+            username=pl
+            .when(labeled.is_not_null() & (labeled.str.len_chars() > 0))
+            .then(labeled)
+            .otherwise(pl.col("username"))
+        )
+
+
 class ExtractPlayersAndResultTransformation(DataFrameTransformation):
     """
     Extract the color of the user from the PGN,

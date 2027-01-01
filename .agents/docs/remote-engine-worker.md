@@ -44,7 +44,7 @@ Expected extra delay, laptop doing the compute locally, Hetzner Nuremberg to a h
 | Work | Added wait | Why |
 |---|---|---|
 | One play move | about 20–50 ms, up to about 150 ms on poor Wi-Fi | One tailnet round trip. The 1,000-node search plus Keras is the longer part. |
-| Enrichment chunk (about 200 positions, depth 12 and 50,000-node candidates) | a couple of seconds per chunk | One submit, then polls. The searches are minutes. A round trip per FEN would add on the order of a minute per batch. A round trip per legal move would add tens of minutes. |
+| Enrichment chunk (200 to 2000 positions, depth 12 and 50,000-node candidates) | a few seconds per chunk | One submit, then polls every 5 s. A round trip per FEN would add on the order of a minute per batch. A round trip per legal move would add tens of minutes. |
 | Strength match (up to 100 games) | the time to start the job, then 15-second polls | Games run on the laptop. A round trip per ply would add several minutes of waiting. |
 
 The search time follows the laptop CPU. A recent laptop will often beat this 2-vCPU box. A throttled laptop will not.
@@ -72,6 +72,10 @@ One process hosts one lane. One process hosts one model. Keras is a poor fit for
 
 All four at once is about 3 GB. The play model and the strength model are about 500 MB each, each with a 32 MB Stockfish. The fit is the heavy child: loading it drops MemAvailable by about 500 MB, and the fit step used to require another 1000 MB free. Enrichment adds one more Stockfish thread. WSL is given most of the laptop for that sum. The 4 GB VPS cannot hold one fit beside a model, which is why the work moved. The lanes still share the CPU. A live move can get slower while a fit, a 100-game match, and a depth-12 chunk are all running. That is a timeout risk on a throttled laptop, and it is not a reason to make the lanes wait on each other. The one-chunk cap on `evaluate` is what keeps a move from competing with several of those searches.
 
+The eval child keeps its Stockfish engines warm between chunks. Engines stop after 2 idle minutes and the child exits after 5. A failed engine is replaced and its position retried once.
+
+Each `evaluate_positions` request names the expected engine version (`STOCKFISH_ENGINE_NAME`, for example `stockfish-19`), and the reply reports the version that ran. A mismatch, or an older worker that reports none, fails the enrichment step. Pull the matching laptop image to recover.
+
 Unload the play model when the game ends. The 30-minute idle timeout is only the backstop for a session that never calls `unload_model`. An abandoned game blocks the next play session. It does not block a fit, a strength match, or enrichment.
 
 ## Work units
@@ -79,7 +83,7 @@ Unload the play model when the game ends. The 30-minute idle timeout is only the
 | Op | Caller today | Request | Reply |
 |---|---|---|---|
 | `health` | any | empty | build id, stockfish path, which slots are held |
-| `evaluate_positions` | `PositionEvalService.evaluate_many` | a chunk of about 200 `{fen, ply, eval_depth, candidate_nodes}` | job id, then eval pawns plus candidate payload. Cache hits never leave the VPS. |
+| `evaluate_positions` | `PositionEvalService.evaluate_many` | a chunk of 200 to 2000 `{fen, ply, eval_depth, candidate_nodes}` | job id, then eval pawns plus candidate payload. Cache hits never leave the VPS. |
 | `fit` | `TrainModelStep` via `tf_worker.fit_model` | presigned GET for parent `.keras` (optional), presigned GET for the training-batch pickle, presigned PUT for the new `.keras`, fit params | job id, then metrics JSON. The worker consumes the PUT itself. |
 | `score` / `score_weights` | score steps via `tf_worker` | presigned GET for weights, presigned GET for the eval-batch pickle | job id, then metrics JSON |
 | `load_model` / `choose_move` / `unload_model` | `ProcessNeuralBot` | presigned GET on load; FEN plus move stack on each move | synchronous. UCI and `last_move_analysis`. The model stays loaded until `unload_model` or the idle timeout. |
@@ -87,14 +91,14 @@ Unload the play model when the game ends. The 30-minute idle timeout is only the
 
 The worker does not get Postgres credentials and does not get a long-lived Backblaze key. The VPS, which already holds those secrets, mints short-lived presigned GET and PUT URLs. The PUT key includes the pipeline run id, so a retry after a lost poll finds the object that already landed instead of fitting again. Submit takes the same run id as an idempotency key and returns the existing job. Training rows in `ml.baseline_models` / `ml.personal_models` are still inserted by the VPS after the job succeeds.
 
-`PositionEvalService` keeps the FEN cache in Postgres. Only cache misses are posted. Chunks of about 200 positions keep a dropped job to minutes of search, and each finished chunk is written to the cache before the next submit. One POST of 2000 positions would still be a small body, and a disconnect at minute 29 would throw the whole search away.
+`PositionEvalService` keeps the FEN cache in Postgres. Only cache misses are posted. Chunks start at 200 positions and adapt toward about two minutes of search, up to 2000 positions and 1.5 MB of request body. That keeps a dropped job to minutes of search on a slow worker.
 
 ## Protocol
 
 - Base URL from `ENGINE_WORKER_URL` (example `https://engine-laptop.tailnet.ts.net`, or the host proxy URL in the VPS section). Empty means local subprocesses, which is the dev default and the test default.
 - `ENGINE_WORKER_TOKEN` is a bearer token. The worker rejects any other caller with 401. Generate it once and store it in Doppler `prod` and in the laptop env file. Do not commit it.
 - `health` returns the build id baked into the image. The client refuses a `fit` or `score` when that id differs from its own. A stale laptop image would otherwise look like a down worker and mark every run `partial`.
-- Synchronous timeouts: `health` 3 s, `choose_move` / `load_model` / `unload_model` 30 s. Long ops return a job id immediately. The client polls every 15 s. Worker-side deadlines stay 30 min for one enrichment chunk and 6 h for `fit` and `strength_match`. The pipeline lock is already 6 h. The training slot goes stale after 3 h and the wait limit is 4 h.
+- Synchronous timeouts: `health` 3 s, `choose_move` / `load_model` / `unload_model` 30 s. Long ops return a job id immediately. The client polls every 5 s for `evaluate_positions` and every 15 s otherwise. The client waits up to 30 min for one enrichment chunk and the worker stops it after 28 min. Deadlines stay 6 h for `fit` and `strength_match`. The pipeline lock is already 6 h. The training slot goes stale after 3 h and the wait limit is 4 h.
 - Body limit: control JSON only. Model bytes and batch pickles go to Backblaze. Presigned GET and PUT URLs must outlive the worker deadline. The worker downloads at the start and uploads at the end, and it has no Backblaze credentials to mint a fresh URL. A one-hour URL expires during a long fit.
 - `busy` is a fast response when a second play session wants a model, or when the worker is down. A fit does not produce it. It is not a timeout and not a `429` for the caller to sleep through.
 - Logs from the worker stay on the laptop (container stdout). The VPS logs the op name, duration, and error class, not the position list.
@@ -171,7 +175,7 @@ Pods already reach Postgres via the node IP. They do not automatically see the h
 Each phase is mergeable on its own. Do not start a phase until the previous one's smoke test has passed.
 
 1. **Client and server skeleton.** `health` with build id, token check, submit and poll with no real ops. `ENGINE_WORKER_URL` unset in tests. No call site changes.
-2. **`evaluate_positions`.** `PositionEvalService` sends cache misses in chunks of about 200, as jobs. An unreachable worker falls back to local Stockfish for that chunk. Enrichment of one account on prod. Roll back by unsetting the URL.
+2. **`evaluate_positions`.** `PositionEvalService` sends cache misses in chunks of 200 to 2000, as jobs. An unreachable worker falls back to local Stockfish for that chunk. Enrichment of one account on prod. Roll back by unsetting the URL.
 3. **`fit` and `score`.** Presigned GET/PUT, batch pickle, PUT key and submit idempotency from the pipeline run id. Client refuses a build-id mismatch. `TrainModel` errors in this family store `partial` and still release the slot. Remote path skips the 1500 MB pre-check and keeps the slot. Prod URL on, after the laptop image is pulled. Confirm a model row appears and the VPS RSS does not grow by the Keras load.
 4. **Play and strength.** The `play` and `strength` lanes. A game, a fit, and a strength match may all run. A second play session gets `busy`. An unreachable worker can start a new game as Stockfish. It does not load Keras in the pod, and it does not switch an in-progress neural game. Strength has no fallback. Unload on game end.
 5. **Laptop runbook.** The laptop and VPS-proxy steps, copied into a short comment at the top of the compose file that gets added under `orchestration/` as a template (tokens as placeholders only).

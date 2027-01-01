@@ -168,9 +168,11 @@ tables:
       - name: idx_move_characteristics_account_id
         columns: [account_id]
       # Speeds empty expensive-enrich probes on large already-complete accounts.
-      - name: idx_move_characteristics_expensive_incomplete
+      # CREATE INDEX IF NOT EXISTS ignores a changed predicate, so this index got a new
+      # name. The old idx_move_characteristics_expensive_incomplete can be dropped.
+      - name: idx_move_characteristics_before_incomplete
         columns: [account_id, move_id]
-        where: "evaluation_after IS NULL OR candidate_evaluations IS NULL"
+        where: "evaluation_before IS NULL OR candidate_evaluations IS NULL"
     columns:
       - name: move_id
         data_type: text
@@ -184,18 +186,20 @@ tables:
         data_type: text
         nullable: false
         comment: Denormalized from moves for account-scoped queries
+      # Unused. Newer rows leave this NULL; the column can be dropped later.
       - name: evaluation_after
         data_type: double precision
         nullable: true
-        comment: Stockfish eval in pawns from white's perspective after the user's move
+        comment: Stockfish eval in pawns from white's perspective after the user's move. NULL on newer rows because nothing uses it
       - name: evaluation_before
         data_type: double precision
         nullable: true
         comment: Stockfish eval in pawns from white's perspective before the user's move
+      # Unused. Newer rows leave this NULL; the column can be dropped later.
       - name: evaluation_delta
         data_type: double precision
         nullable: true
-        comment: Change in white-perspective eval across the user's move (after minus before)
+        comment: Change in white-perspective eval across the user's move (after minus before). NULL on newer rows because nothing uses it
       - name: material_balance_after
         data_type: double precision
         nullable: true
@@ -207,7 +211,7 @@ tables:
       - name: material_balance_delta
         data_type: double precision
         nullable: true
-        comment: Change in material balance across the user's move (after minus before)
+        comment: Change in material balance across the user's move (after minus before). NULL on newer rows because nothing uses it
       - name: vertical_openness_after
         data_type: double precision
         nullable: true
@@ -416,7 +420,7 @@ tables:
         nullable: true
         comment: >-
           Per-legal-move Stockfish scores for fen_before via MultiPV-all.
-          Shape {"depth": int, "num_nodes": int, "method": "multipv_nodes",
+          Shape {"depth": int, "num_nodes": int, "method": "multipv_nodes", "engine": "stockfish-19",
           "evals_white_pov": {uci: float, ...}} (white-POV pawns).
           Used by candidate-style training/play; independent of evaluation_* played-move cols.
 

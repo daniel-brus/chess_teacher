@@ -191,6 +191,7 @@ PAYLOAD_KEY_DEPTH = "depth"
 PAYLOAD_KEY_NODES = "num_nodes"
 PAYLOAD_KEY_METHOD = "method"
 PAYLOAD_KEY_EVALS = "evals_white_pov"
+PAYLOAD_KEY_ENGINE = "engine"
 
 
 def white_to_user_pov(eval_white: float, *, color_is_white: bool) -> float:
@@ -247,6 +248,9 @@ def parse_candidate_evaluations(raw: Any) -> dict[str, Any] | None:
         out[PAYLOAD_KEY_NODES] = nodes_i
     if method_s:
         out[PAYLOAD_KEY_METHOD] = method_s
+    engine = raw.get(PAYLOAD_KEY_ENGINE)
+    if engine:
+        out[PAYLOAD_KEY_ENGINE] = str(engine)
     return out
 
 
@@ -256,6 +260,7 @@ def build_candidate_payload(
     depth: int = CANDIDATE_STOCKFISH_DEPTH,
     num_nodes: int | None = CANDIDATE_STOCKFISH_NODES,
     method: str = CANDIDATE_SEARCH_METHOD,
+    engine: str | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         PAYLOAD_KEY_DEPTH: int(depth),
@@ -264,6 +269,8 @@ def build_candidate_payload(
     }
     if num_nodes is not None:
         payload[PAYLOAD_KEY_NODES] = int(num_nodes)
+    if engine:
+        payload[PAYLOAD_KEY_ENGINE] = engine
     return payload
 
 
