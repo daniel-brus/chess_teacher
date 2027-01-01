@@ -4,10 +4,11 @@ import json
 import re
 from datetime import date
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, get_args
 
 import polars as pl
 
+from chess_teacher.pipelines.modes import StorageFolder
 from chess_teacher.platform.account import AccountPlatform
 from chess_teacher.utils.exception_utils import DataError, TransformationError
 from chess_teacher.utils.logging import get_logger
@@ -87,13 +88,15 @@ class ExtractFileMetadataTransformation(DataFrameTransformation):
     Extract ingestion file metadata from ``_source_file`` paths.
 
     Expected layout:
-        .../ingested/{account_id}/{YYYY}/{MM}/{DD}/{platform}_{batch_id}.jsonl
+        .../{ingested|failed|processed}/{account_id}/{YYYY}/{MM}/{DD}/{platform}_{batch_id}.jsonl
+
+    Retry, reprocess, and full_reload modes load from ``failed`` and ``processed``.
     """
 
     SOURCE_FILE_COLUMN = "_source_file"
-    INGESTED_FOLDER = "ingested"
+    STORAGE_FOLDERS: tuple[str, ...] = get_args(StorageFolder)
     _SOURCE_FILE_PATH_RE = re.compile(
-        rf"(?:^|.*/){re.escape(INGESTED_FOLDER)}"
+        rf"(?:^|.*/)(?:{'|'.join(map(re.escape, STORAGE_FOLDERS))})"
         r"/(?P<account_id>[^/]+)/(?P<year>\d{4})/(?P<month>\d{2})/(?P<day>\d{2})/(?P<file_name>[^/]+)$"
     )
 
@@ -131,12 +134,13 @@ class ExtractFileMetadataTransformation(DataFrameTransformation):
     def _parse_source_file_path_fallback(cls, normalized: str) -> dict[str, str | date | None]:
         """Fallback parser using path parts when the regex does not match."""
         parts = PurePosixPath(normalized).parts
-        try:
-            ingested_idx = parts.index(cls.INGESTED_FOLDER)
-        except ValueError:
+        folder_idx = next(
+            (idx for idx, part in enumerate(parts) if part in cls.STORAGE_FOLDERS), None
+        )
+        if folder_idx is None:
             return cls._empty_metadata()
 
-        tail = parts[ingested_idx + 1 :]
+        tail = parts[folder_idx + 1 :]
         if len(tail) < 5:
             file_name = tail[-1] if tail else None
             return {
