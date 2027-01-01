@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,6 @@ logger = get_logger()
 
 _TRAIN: StepProcess | None = None
 _PLAY: subprocess.Popen[str] | None = None
-_EVAL: _EvalChild | None = None
-_EVAL_LOCK = threading.Lock()
 # Below the client deadline, so a hang always ends as a worker failure.
 _EVAL_TIMEOUT_S = EVALUATE_DEADLINE_S - 120
 # Longer than the pool's own idle timeout, so engines stop cleanly first.
@@ -62,12 +61,16 @@ def _train(op: str, payload: dict[str, Any], process: StepProcess) -> dict[str, 
             weights_path = _input_or_download(
                 inputs.get("parent"), payload.get("parent_url"), root / "parent.keras"
             )
+            extra = {}
+            if payload.get("learning_rate") is not None:
+                extra["learning_rate"] = float(payload["learning_rate"])
             fitted = process.call(
                 "fit",
                 datums=datums,
                 weights_path=weights_path,
                 epochs=payload.get("epochs"),
                 batch_size=payload.get("batch_size"),
+                **extra,
             )
             model_path = Path(str(fitted["model_path"]))
             model_bytes = model_path.read_bytes()
@@ -118,6 +121,7 @@ class _EvalChild:
         )
         self.sink: EngineLogSink | None = None
         self.idle_timer: threading.Timer | None = None
+        self.on_idle: Callable[[_EvalChild], None] | None = None
         self._marker = ""
         self._drained = threading.Event()
         threading.Thread(target=self._read_stderr, name="engine-eval-stderr", daemon=True).start()
@@ -140,7 +144,9 @@ class _EvalChild:
             self.sink = None
 
     def arm_idle(self) -> None:
-        self.idle_timer = threading.Timer(_EVAL_IDLE_S, _expire_eval_child, args=(self,))
+        if self.on_idle is None:
+            return
+        self.idle_timer = threading.Timer(_EVAL_IDLE_S, self.on_idle, args=(self,))
         self.idle_timer.daemon = True
         self.idle_timer.start()
 
@@ -205,62 +211,67 @@ class _EvalChild:
         return loaded
 
 
-def evaluate_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:
+class _EvalRunner:
     """One long-lived eval child. Engines stay warm between batches."""
-    del op
-    global _EVAL
-    with _EVAL_LOCK:
-        if _EVAL is None or not _EVAL.alive():
-            if _EVAL is not None:
-                _EVAL.cancel_idle()
-            _EVAL = _EvalChild()
-        child = _EVAL
-        try:
-            reply = child.call(
-                payload.get("jobs") or [], engine_log_sink.get(), payload.get("engine")
-            )
-        except Exception:
-            _EVAL = None
-            child.kill()
-            raise
-        if not reply.get("ok"):
-            # The pool already retried on a fresh engine. Start the next job clean.
-            _EVAL = None
-            child.stop()
-            raise RuntimeError(str(reply.get("error") or "evaluate worker failed"))
-        child.arm_idle()
-    results = reply.get("results")
-    if not isinstance(results, list):
-        raise RuntimeError("evaluate worker returned an invalid body")
-    return {"results": results, "engine": reply.get("engine")}
 
+    def __init__(self) -> None:
+        self.child: _EvalChild | None = None
+        self._lock = threading.Lock()
 
-def _expire_eval_child(child: _EvalChild) -> None:
-    global _EVAL
-    with _EVAL_LOCK:
-        if _EVAL is not child or child.idle_timer is not threading.current_thread():
-            return
-        _EVAL = None
-        child.stop()
-
-
-def evaluate_runner_close() -> None:
-    """Stop the eval child. A batch still running is aborted."""
-    global _EVAL
-    if _EVAL_LOCK.acquire(blocking=False):
-        try:
-            child, _EVAL = _EVAL, None
-            if child is not None:
+    def __call__(self, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        del op
+        with self._lock:
+            if self.child is None or not self.child.alive():
+                if self.child is not None:
+                    self.child.cancel_idle()
+                self.child = _EvalChild()
+                self.child.on_idle = self._expire
+            child = self.child
+            try:
+                reply = child.call(
+                    payload.get("jobs") or [], engine_log_sink.get(), payload.get("engine")
+                )
+            except Exception:
+                self.child = None
+                child.kill()
+                raise
+            if not reply.get("ok"):
+                # The pool already retried on a fresh engine. Start the next job clean.
+                self.child = None
                 child.stop()
-        finally:
-            _EVAL_LOCK.release()
-        return
-    child = _EVAL
-    if child is not None:
-        child.kill()
+                raise RuntimeError(str(reply.get("error") or "evaluate worker failed"))
+            child.arm_idle()
+        results = reply.get("results")
+        if not isinstance(results, list):
+            raise RuntimeError("evaluate worker returned an invalid body")
+        return {"results": results, "engine": reply.get("engine")}
+
+    def _expire(self, child: _EvalChild) -> None:
+        with self._lock:
+            if self.child is not child or child.idle_timer is not threading.current_thread():
+                return
+            self.child = None
+            child.stop()
+
+    def close(self) -> None:
+        """Stop the eval child. A batch still running is aborted."""
+        if self._lock.acquire(blocking=False):
+            try:
+                child, self.child = self.child, None
+                if child is not None:
+                    child.stop()
+            finally:
+                self._lock.release()
+            return
+        child = self.child
+        if child is not None:
+            child.kill()
 
 
-evaluate_runner.close = evaluate_runner_close  # type: ignore[attr-defined]
+# Each eval lane owns a child, so a bulk batch never holds up a user batch.
+evaluate_runner = _EvalRunner()
+evaluate_runner_close = evaluate_runner.close
+evaluate_bulk_runner = _EvalRunner()
 
 
 def strength_runner(op: str, payload: dict[str, Any]) -> dict[str, Any]:

@@ -116,7 +116,7 @@ _COMPUTE_EVAL = object()
 class LiveStateEncoder:
     """Encode a live ``chess.Board`` with on-the-fly Stockfish eval (user decision)."""
 
-    DEFAULT_STOCKFISH_DEPTH = 12
+    DEFAULT_STOCKFISH_DEPTH = 10
 
     def __init__(
         self,

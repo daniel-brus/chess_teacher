@@ -64,18 +64,18 @@ def test_child_is_reused_and_logs_follow_each_job() -> None:
 @pytest.mark.parametrize(("name", "error"), [("crash", "exited"), ("fail", "boom")])
 def test_failed_child_is_replaced(name: str, error: str) -> None:
     _run("one")
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     assert child is not None
     with pytest.raises(RuntimeError, match=error):
         _run(name)
     assert not child.alive()
-    assert runners._EVAL is None
+    assert runners.evaluate_runner.child is None
     assert _run("two")
 
 
 def test_timeout_kills_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
     _run("one")
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     assert child is not None
     monkeypatch.setattr(runners, "_EVAL_TIMEOUT_S", 0.2)
     with pytest.raises(RuntimeError, match="timed out"):
@@ -86,7 +86,7 @@ def test_timeout_kills_the_child(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_idle_child_exits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runners, "_EVAL_IDLE_S", 0.1)
     _run("one")
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     assert child is not None
     child.process.wait(timeout=10)
     assert child.process.returncode == 0
@@ -95,7 +95,7 @@ def test_idle_child_exits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_close_aborts_a_running_batch() -> None:
     _run("one")
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     assert child is not None
     errors: list[str] = []
 
@@ -124,8 +124,20 @@ def test_real_eval_worker_speaks_the_protocol(monkeypatch: pytest.MonkeyPatch) -
         [sys.executable, "-m", "chess_teacher.pipelines.fen_eval_cache.eval_worker"],
     )
     assert runners.evaluate_runner("evaluate_positions", {"jobs": []})["results"] == []
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     assert child is not None
     assert child._drained.is_set()
     runners.evaluate_runner_close()
     assert child.process.returncode == 0
+
+
+def test_bulk_lane_has_its_own_child() -> None:
+    try:
+        regular = _run("one")
+        bulk = runners.evaluate_bulk_runner("evaluate_positions", {"jobs": ["two"]})["results"][0]
+        assert bulk != regular
+        runners.evaluate_runner_close()
+        again = runners.evaluate_bulk_runner("evaluate_positions", {"jobs": ["three"]})
+        assert again["results"][0] == bulk
+    finally:
+        runners.evaluate_bulk_runner.close()

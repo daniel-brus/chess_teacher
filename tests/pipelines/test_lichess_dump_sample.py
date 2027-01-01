@@ -57,7 +57,7 @@ def _sample(
 
 def test_default_cap_is_named_constant() -> None:
     assert DEFAULT_GAMES_PER_PLAYER_CAP == 40
-    assert DEFAULT_RECORDS_PER_BUCKET_CAP == 100_000
+    assert DEFAULT_RECORDS_PER_BUCKET_CAP == 50_000
 
 
 def test_lichess_duration_speed_bands() -> None:

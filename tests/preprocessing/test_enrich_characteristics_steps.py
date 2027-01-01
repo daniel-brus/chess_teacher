@@ -234,3 +234,18 @@ def test_expensive_step_save_path_uses_upsert() -> None:
     context = PipelineContext(user_id="u1", account_id="acct-1")
     step.run(db_client, context)
     db_client.merge.assert_not_called()
+
+
+def test_cheap_load_retry_scans_whole_account() -> None:
+    step = EnrichCheapMoveCharacteristicsStep(mode=PipelineMode.RETRY)
+    db_client = MagicMock()
+    db_client.table_exists.return_value = True
+    db_client.get_row_count.return_value = 5
+    db_client.engine.execute_parameterized_query.return_value = []
+    context = PipelineContext(user_id="u1", account_id="acct-1")
+    context.extras[CHEAP_ENRICH_GAME_IDS_EXTRA] = {"game-a"}
+    step._load_records(db_client, context)
+    sql = db_client.engine.execute_parameterized_query.call_args[0][0]
+    assert '_inc_tgt."move_id" = _inc_src."move_id"' in sql
+    assert "game-a" not in sql
+    assert "acct-1" in sql

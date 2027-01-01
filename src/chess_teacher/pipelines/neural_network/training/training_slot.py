@@ -31,6 +31,12 @@ TRAINING_SLOT_WAIT_LIMIT = timedelta(hours=4)
 # pods die and free RAM. The long wait above is for a busy slot only.
 TRAINING_SLOT_MEMORY_WAIT_LIMIT = timedelta(minutes=10)
 TRAINING_SLOT_POLL_SECONDS = 30.0
+# Low-priority runs give up waiting well before their 24-hour pipeline lock ends.
+LOW_PRIORITY_WAIT_LIMIT = timedelta(hours=12)
+# A waiting regular run refreshes this marker on every poll. Low-priority runs
+# leave the slot alone while the marker is fresh, even when the slot is free.
+WAITING_MARKER = "waiting"
+WAITING_MARKER_TTL = timedelta(minutes=3)
 
 # The wait runs after this pipeline is already resident, so MemAvailable is
 # the budget for the TensorFlow child. Loading the hybrid model drops that
@@ -152,9 +158,14 @@ class DbTrainingSlot:
     def __init__(self, db_client: DatabaseClient) -> None:
         self._db = db_client
 
-    def try_acquire(self, holder_run_id: str, *, now: datetime) -> bool:
-        """Take the slot when it is free, already ours, or older than the stale window."""
+    def try_acquire(self, holder_run_id: str, *, now: datetime, low_priority: bool = False) -> bool:
+        """Take the slot when it is free, already ours, or older than the stale window.
+
+        A regular run that finds the slot taken marks itself as waiting. A
+        low-priority run only takes the slot while no such marker is fresh.
+        """
         self._ensure_row()
+        metadata = TrainingSlotRecord.get_metadata()
         stale_before = as_utc(now) - TRAINING_SLOT_STALE_AFTER
         stale_clause = (
             f"{quote_ident('acquired_at')} < {quote_literal(stale_before.isoformat())}::timestamptz"
@@ -169,12 +180,43 @@ class DbTrainingSlot:
             ])
             + ")",
         ])
+        if low_priority:
+            fresh_after = as_utc(now) - WAITING_MARKER_TTL
+            where += (
+                f" AND NOT EXISTS (SELECT 1 FROM {metadata.qualified_name_sql()} AS waiter"
+                f" WHERE waiter.slot_name = {quote_literal(WAITING_MARKER)}"
+                f" AND waiter.acquired_at >= {quote_literal(fresh_after.isoformat())}::timestamptz)"
+            )
         affected = self._db.update_where(
-            TrainingSlotRecord.get_metadata(),
+            metadata,
             {"holder_run_id": holder_run_id, "acquired_at": as_utc(now)},
             where,
         )
-        return affected == 1
+        if low_priority:
+            return affected == 1
+        if affected == 1:
+            self._clear_waiting(holder_run_id)
+            return True
+        self._mark_waiting(holder_run_id, now)
+        return False
+
+    def _mark_waiting(self, run_id: str, now: datetime) -> None:
+        TrainingSlotRecord(slot_name=WAITING_MARKER).save_new_to_db(self._db)
+        self._db.update_where(
+            TrainingSlotRecord.get_metadata(),
+            {"holder_run_id": run_id, "acquired_at": as_utc(now)},
+            generate_ident_is_literal("slot_name", WAITING_MARKER),
+        )
+
+    def _clear_waiting(self, run_id: str) -> None:
+        self._db.update_where(
+            TrainingSlotRecord.get_metadata(),
+            {"holder_run_id": None, "acquired_at": None},
+            " AND ".join([
+                generate_ident_is_literal("slot_name", WAITING_MARKER),
+                generate_ident_is_literal("holder_run_id", run_id),
+            ]),
+        )
 
     def release(self, holder_run_id: str) -> None:
         """Drop the slot only when this run still holds it."""
@@ -187,6 +229,7 @@ class DbTrainingSlot:
             {"holder_run_id": None, "acquired_at": None},
             where,
         )
+        self._clear_waiting(holder_run_id)
 
     def _ensure_row(self) -> None:
         TrainingSlotRecord(slot_name=GLOBAL_TRAINING_SLOT).save_new_to_db(self._db)

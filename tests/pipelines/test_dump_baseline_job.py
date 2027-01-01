@@ -32,7 +32,6 @@ from chess_teacher.pipelines.baseline_dump.tables import (
 )
 from chess_teacher.pipelines.baseline_dump.training import (
     DUMP_BATCH_SIZE,
-    DUMP_EPOCHS,
     DUMP_MAX_MOVES_PER_BATCH,
     DumpBaselineTraining,
 )
@@ -250,14 +249,13 @@ def test_dump_preprocess_step_reads_the_dump_tables(monkeypatch: pytest.MonkeyPa
     assert Game.get_metadata().schema_name == "games"
 
 
-def test_dump_training_uses_larger_batches_and_more_epochs() -> None:
+def test_dump_training_uses_larger_batches() -> None:
     scheme = DumpBaselineTraining(
         speed="blitz",
         bucket="1300_1600",
         account_id="acct",
         artifact_dir=Path("storage/rating-baselines/blitz/1300_1600"),
     )
-    assert scheme.epochs == DUMP_EPOCHS
     assert scheme.batch_size == DUMP_BATCH_SIZE
     assert DUMP_MAX_MOVES_PER_BATCH > MAX_MOVES_PER_BASELINE_BATCH
     assert scheme.min_new_moves == 1

@@ -28,7 +28,6 @@ from chess_teacher.utils.files.file_utils import FileType
 from chess_teacher.utils.files.file_writer import FileWriter, FileWriterFactory
 from chess_teacher.utils.general_utils import (
     build_daily_key,
-    generate_ident_is_literal,
     get_current_datetime,
 )
 from chess_teacher.utils.object_storage.base import ObjectStorage
@@ -184,8 +183,6 @@ class LoadIngestedFilesToDB(StorageToTableStep):
         self._processed_prefix = self._account_prefix("processed")
         self.storage_path = self._ingested_prefix
         self.quarantine_path = self._failed_prefix
-        if ingestion_load_merge_strategy(self.mode).when_not_matched_by_source == "delete":
-            self.match_condition = generate_ident_is_literal("account_id", account.account_id)
 
     def _list_source_keys(self) -> list[str]:
         storage = self._get_storage()

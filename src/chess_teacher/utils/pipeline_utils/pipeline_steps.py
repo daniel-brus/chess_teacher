@@ -181,6 +181,7 @@ class LoadToDatabaseStep(PipelineStep):
         )
         save_t0 = time.monotonic()
         result = self._save_records(db_client, self.table_metadata, df)
+        self._after_save(context, df)
         self.logger.info(
             f"[{self.name}] Saved to {table}: "
             f"inserted={result.rows_inserted}, updated={result.rows_updated}, "
@@ -191,6 +192,10 @@ class LoadToDatabaseStep(PipelineStep):
             f"Saved records to {table}: {result.rows_inserted} inserted, "
             f"{result.rows_updated} updated, {result.rows_deleted} deleted."
         )
+
+    def _after_save(self, context: PipelineContext, df: pl.DataFrame) -> None:
+        """Hook called with the transformed frame after it was saved."""
+        del context, df
 
     def _save_records(
         self,

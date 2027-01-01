@@ -151,10 +151,10 @@ def test_real_worker_evaluates_and_reports_engine(real_worker) -> None:
     reply = runners.evaluate_runner("evaluate_positions", payload)
     assert reply["engine"] == STOCKFISH_ENGINE_NAME
     assert reply["results"][0]["eval_white_pov"] == pytest.approx(0.12)
-    child = runners._EVAL
+    child = runners.evaluate_runner.child
     reply = runners.evaluate_runner("evaluate_positions", {"jobs": [_job(depth=5)]})
     assert reply["results"][0]["eval_white_pov"] == pytest.approx(0.05)
-    assert runners._EVAL is child
+    assert runners.evaluate_runner.child is child
 
 
 def test_real_worker_refuses_another_engine(real_worker) -> None:

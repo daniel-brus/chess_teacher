@@ -25,6 +25,7 @@ from chess_teacher.pipelines.preprocessing.move_characteristics.stockfish_evalua
 )
 from chess_teacher.pipelines.preprocessing.opening_tables import RawEcoCode
 from chess_teacher.pipelines.preprocessing.pipeline_steps import (
+    CHEAP_ENRICH_GAME_IDS_EXTRA,
     EnrichCheapMoveCharacteristicsStep,
     EnrichExpensiveMoveCharacteristicsStep,
     ExtractUserMovesStep,
@@ -72,6 +73,7 @@ def _mock_db(*, existing_keys: list[str] | None = None) -> MagicMock:
     db = MagicMock()
     db.ensure_metadata.return_value = None
     db.table_exists.return_value = True
+    db.delete_where.return_value = 0
     keys = existing_keys or []
 
     def _existing_query(sql: str, _params: dict) -> list[dict]:
@@ -338,7 +340,6 @@ def test_raw_games_to_games_mode_config(mode: PipelineMode) -> None:
         (PipelineMode.INCREMENTAL, [], ["game-1", "game-2"], 5),  # white 3 + black 2
         (PipelineMode.RETRY, ["game-1"], ["game-2"], 2),
         (PipelineMode.REPROCESS, ["game-1", "game-2", "game-3"], ["game-1", "game-2"], 5),
-        (PipelineMode.FULL_RELOAD, ["game-1"], ["game-1", "game-2"], 5),
     ],
 )
 def test_extract_user_moves_modes(
@@ -360,10 +361,6 @@ def test_extract_user_moves_modes(
     assert captured.df.height == expected_rows
     assert "move_id" in captured.df.columns
     assert "fen_before" in captured.df.columns
-    if mode == PipelineMode.FULL_RELOAD:
-        assert captured.merge_strategy.when_not_matched_by_source == "delete"
-        assert captured.match_condition is not None
-        assert _ACCOUNT_ID in captured.match_condition
 
 
 def test_extract_user_moves_incremental_all_existing_skips_save(
@@ -394,7 +391,6 @@ def test_extract_user_moves_empty_source_skips_save(monkeypatch: pytest.MonkeyPa
         (PipelineMode.INCREMENTAL, [], ["move-1", "move-2", "move-3"]),
         (PipelineMode.RETRY, ["move-1"], ["move-2", "move-3"]),
         (PipelineMode.REPROCESS, ["move-1", "move-2", "move-3"], ["move-1", "move-2", "move-3"]),
-        (PipelineMode.FULL_RELOAD, ["move-1"], ["move-1", "move-2", "move-3"]),
     ],
 )
 def test_cheap_enrich_modes(
@@ -416,10 +412,6 @@ def test_cheap_enrich_modes(
     assert "is_capture" in captured.df.columns
     assert "evaluation_after" not in captured.df.columns
     assert "candidate_evaluations" not in captured.df.columns
-    if mode == PipelineMode.FULL_RELOAD:
-        assert captured.merge_strategy.when_not_matched_by_source == "delete"
-        assert captured.match_condition is not None
-        assert _ACCOUNT_ID in captured.match_condition
 
 
 def test_cheap_enrich_incremental_all_existing_skips_save(
@@ -488,12 +480,6 @@ def test_expensive_enrich_empty_source_skips_save(monkeypatch: pytest.MonkeyPatc
             ["game-1", "game-2"],
             [Color.WHITE.value, Color.BLACK.value],
         ),
-        (
-            PipelineMode.FULL_RELOAD,
-            ["game-1", "game-2", "game-3"],
-            ["game-1", "game-2"],
-            [Color.WHITE.value, Color.BLACK.value],
-        ),
     ],
 )
 def test_raw_games_to_games_modes(
@@ -523,9 +509,6 @@ def test_raw_games_to_games_modes(
         name == "King's Pawn Game: Ponziani Opening"
         for name in captured.df["opening_name"].to_list()
     )
-    if mode == PipelineMode.FULL_RELOAD:
-        assert captured.merge_strategy.when_not_matched_by_source == "delete"
-        assert captured.match_condition is not None
 
 
 def test_raw_games_incremental_all_existing_skips_save(
@@ -554,3 +537,118 @@ def test_raw_games_only_no_pgn_rows_skips_save(monkeypatch: pytest.MonkeyPatch) 
         prepare=_wire_raw_games_joins,
     )
     assert captured.df is None
+
+
+# --- Reprocess stale-row pruning ----------------------------------------------
+
+
+def _batched_reprocess(
+    monkeypatch: pytest.MonkeyPatch,
+    step: TransformStep,
+    pages: list[pl.DataFrame],
+    db: MagicMock,
+) -> None:
+    remaining = [*pages, pages[0].clear()]
+    monkeypatch.setattr(step, "_load_records", lambda _db, _ctx, **_kwargs: remaining.pop(0))
+    monkeypatch.setattr(
+        step,
+        "_save_records",
+        lambda _db, _meta, data: WriteResult(
+            strategy=WriteStrategy.MERGE, rows_updated=data.height
+        ),
+    )
+    step.run(db, PipelineContext(user_id="u1", account_id=_ACCOUNT_ID))
+
+
+def test_reprocess_prunes_stale_games_per_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = RawGamesToGamesStep(mode=PipelineMode.REPROCESS)
+    db = _mock_db()
+    _wire_raw_games_joins(step, db)
+    source = _raw_games_source()
+    # Second page holds only game-3, which has no PGN and so saves nothing.
+    db.engine.execute_parameterized_query.side_effect = [
+        [{"game_id": "game-1"}, {"game_id": "game-2"}],
+        [{"game_id": "game-3"}],
+    ]
+    _batched_reprocess(monkeypatch, step, [source[:2], source[2:]], db)
+
+    stale, orphans = [call.kwargs["where"] for call in db.delete_where.call_args_list]
+    assert stale == f""""account_id" = '{_ACCOUNT_ID}' AND "game_id" IN ('game-3')"""
+    assert orphans.startswith(f""""account_id" = '{_ACCOUNT_ID}' AND NOT EXISTS""")
+    assert '"raw_games" AS _parent' in orphans
+
+
+def test_reprocess_prunes_only_unsaved_moves(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = ExtractUserMovesStep(mode=PipelineMode.REPROCESS)
+    db = _mock_db()
+    saved: list[str] = []
+    after_save = step._after_save
+
+    def record(context: PipelineContext, df: pl.DataFrame) -> None:
+        saved.extend(df["move_id"].to_list())
+        after_save(context, df)
+
+    monkeypatch.setattr(step, "_after_save", record)
+    db.engine.execute_parameterized_query.side_effect = lambda *_a: [
+        {"move_id": key} for key in [*saved, "stale-move"]
+    ]
+    _batched_reprocess(monkeypatch, step, [_games_source()], db)
+
+    stale, orphans = [call.kwargs["where"] for call in db.delete_where.call_args_list]
+    assert len(saved) == 5
+    assert stale.endswith("""AND "move_id" IN ('stale-move')""")
+    assert '_parent."game_id" = "games"."moves"."game_id"' in orphans
+
+
+def test_reprocess_prunes_orphaned_characteristics(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = EnrichCheapMoveCharacteristicsStep(mode=PipelineMode.REPROCESS)
+    db = _mock_db(existing_keys=list(_DEFAULT_MOVE_IDS))
+    _batched_reprocess(monkeypatch, step, [_moves_source()], db)
+    db.delete_where.assert_called_once()
+    assert (
+        '_parent."move_id" = "games"."move_characteristics"."move_id"'
+        in (db.delete_where.call_args.kwargs["where"])
+    )
+
+
+def test_reprocess_does_not_prune_after_failed_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = ExtractUserMovesStep(mode=PipelineMode.REPROCESS)
+    db = _mock_db(existing_keys=["stale-move"])
+    monkeypatch.setattr(step, "_load_records", lambda _db, _ctx, **_kwargs: _games_source())
+    monkeypatch.setattr(step, "_save_records", MagicMock(side_effect=RuntimeError("boom")))
+    with pytest.raises(RuntimeError, match="boom"):
+        step.run(db, PipelineContext(user_id="u1", account_id=_ACCOUNT_ID))
+    db.delete_where.assert_not_called()
+
+
+def test_reprocess_does_not_prune_when_source_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    step = ExtractUserMovesStep(mode=PipelineMode.REPROCESS)
+    db = _mock_db()
+    _batched_reprocess(monkeypatch, step, [_games_source().clear()], db)
+    db.delete_where.assert_not_called()
+
+
+@pytest.mark.parametrize("mode", [PipelineMode.INCREMENTAL, PipelineMode.RETRY])
+def test_incremental_modes_never_prune(monkeypatch: pytest.MonkeyPatch, mode: PipelineMode) -> None:
+    step = ExtractUserMovesStep(mode=mode)
+    db = _mock_db()
+    _batched_reprocess(monkeypatch, step, [_games_source()], db)
+    db.delete_where.assert_not_called()
+
+
+def test_extract_user_moves_skips_games_without_moves_for_cheap_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    step = ExtractUserMovesStep(mode=PipelineMode.INCREMENTAL)
+    monkeypatch.setattr(
+        step,
+        "_save_records",
+        lambda _db, _meta, data: WriteResult(
+            strategy=WriteStrategy.MERGE, rows_inserted=data.height
+        ),
+    )
+    context = PipelineContext(user_id="u1", account_id=_ACCOUNT_ID)
+    step._process_loaded_frame(_mock_db(), context, _games_source()[2:])
+    assert CHEAP_ENRICH_GAME_IDS_EXTRA not in context.extras
+    step._process_loaded_frame(_mock_db(), context, _games_source())
+    assert context.extras[CHEAP_ENRICH_GAME_IDS_EXTRA] == {"game-1", "game-2"}

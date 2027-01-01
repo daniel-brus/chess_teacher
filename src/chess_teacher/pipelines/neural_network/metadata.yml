@@ -321,7 +321,7 @@ tables:
       - name: slot_name
         data_type: text
         nullable: false
-        comment: Fixed name for the single machine-wide training slot.
+        comment: Fixed name for the single machine-wide training slot, or 'waiting' to mark a regular run that is queued.
       - name: holder_run_id
         data_type: text
         nullable: true

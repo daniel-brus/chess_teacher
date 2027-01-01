@@ -4,6 +4,7 @@ import inspect
 import logging
 from dataclasses import dataclass, field
 from datetime import date, datetime, time
+from functools import cache
 from pathlib import Path
 from typing import Any, cast
 
@@ -259,7 +260,7 @@ class TableMetadata:
                 caller_file = Path(caller_frame.filename)
                 yaml_path = caller_file.parent / "metadata.yml"
 
-            loaded = self._load_from_yaml_by_key(key, yaml_path)
+            loaded = _cached_metadata(key, str(yaml_path))
             object.__setattr__(self, "schema_name", loaded.schema_name)
             object.__setattr__(self, "table_name", loaded.table_name)
             object.__setattr__(self, "columns", loaded.columns)
@@ -552,3 +553,9 @@ class TableMetadata:
 
     def ddl(self) -> list[str]:
         return [self.create_schema_sql(), self.create_table_sql(), *self.comment_sql()]
+
+
+@cache
+def _cached_metadata(key: str, yaml_path: str) -> TableMetadata:
+    """Parse each table once per process. Metadata files do not change at runtime."""
+    return TableMetadata._load_from_yaml_by_key(key, yaml_path)

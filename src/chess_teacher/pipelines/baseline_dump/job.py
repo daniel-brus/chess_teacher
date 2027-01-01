@@ -1,9 +1,16 @@
-"""Unscheduled rating-band baseline job built from the existing pipelines."""
+"""Unscheduled rating-band baseline job built from the existing pipelines.
+
+Each bucket is sampled, preprocessed, trained and cleaned up before the next
+one starts, so only one bucket's data is held at a time.
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
+    DEFAULT_RECORDS_PER_BUCKET_CAP,
+)
 from chess_teacher.pipelines.baseline_dump.pipeline import (
     DumpBucketResult,
     run_dump_bucket_pipeline,
@@ -28,6 +35,8 @@ def run_dump_baseline_job(
     max_rounds: int = 10_000,
     preprocess: bool = True,
     train: bool = True,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
+    plateau_patience: int = 0,
 ) -> list[DumpBucketResult]:
     chains = [
         (chain_speed.value, chain_bucket.value)
@@ -49,12 +58,20 @@ def run_dump_baseline_job(
         train,
         output_dir,
     )
-    sampled, context = run_dump_sample_pipeline(month=month, chains=chains, seed=seed)
-    if sampled.result != PipelineResult.SUCCESS:
-        raise RuntimeError(f"dump sampling failed for {month}: {', '.join(sampled.error_messages)}")
     db_client = get_db_client()
     results: list[DumpBucketResult] = []
     for chain_speed, chain_bucket in chains:
+        sampled, context = run_dump_sample_pipeline(
+            month=month,
+            chains=[(chain_speed, chain_bucket)],
+            seed=seed,
+            records_cap=records_cap,
+        )
+        if sampled.result != PipelineResult.SUCCESS:
+            raise RuntimeError(
+                f"dump sampling failed for {month} {chain_speed} {chain_bucket}: "
+                f"{', '.join(sampled.error_messages)}"
+            )
         results.append(
             run_dump_bucket_pipeline(
                 db_client,
@@ -65,6 +82,7 @@ def run_dump_baseline_job(
                 max_rounds=max_rounds,
                 preprocess=preprocess,
                 train=train,
+                plateau_patience=plateau_patience,
             )
         )
     logger.info("Dump job done month=%s buckets=%s", month, len(results))

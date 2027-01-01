@@ -226,7 +226,7 @@ def test_try_acquire_requires_a_free_or_stale_row() -> None:
     db.update_where.return_value = 1
     now = datetime(2026, 10, 8, 16, 0, tzinfo=UTC)
     assert DbTrainingSlot(db).try_acquire("run-1", now=now) is True
-    where = db.update_where.call_args.args[2]
+    where = db.update_where.call_args_list[0].args[2]
     assert '"holder_run_id" IS NULL' in where
     assert "\"holder_run_id\" = 'run-1'" in where
     assert "::timestamptz" in where
@@ -275,3 +275,60 @@ def test_fit_memory_floor_reads_its_env(monkeypatch: pytest.MonkeyPatch) -> None
     assert min_fit_mem_available_mb() == 800.0
     monkeypatch.setenv("PIPELINE_MIN_FIT_MEM_AVAILABLE_MB", "nope")
     assert min_fit_mem_available_mb() == 1000.0
+
+
+def test_busy_slot_marks_a_regular_run_as_waiting() -> None:
+    db = MagicMock()
+    db.update_where.return_value = 0
+    now = datetime(2026, 10, 8, 16, 0, tzinfo=UTC)
+    assert DbTrainingSlot(db).try_acquire("run-1", now=now) is False
+    _table, values, where = db.update_where.call_args.args
+    assert values == {"holder_run_id": "run-1", "acquired_at": now}
+    assert where == "\"slot_name\" = 'waiting'"
+
+    db.update_where.return_value = 1
+    assert DbTrainingSlot(db).try_acquire("run-1", now=now) is True
+    _table, values, where = db.update_where.call_args.args
+    assert values == {"holder_run_id": None, "acquired_at": None}
+    assert "'waiting'" in where
+
+
+def test_low_priority_acquire_yields_to_waiters_and_never_marks() -> None:
+    db = MagicMock()
+    db.update_where.return_value = 0
+    now = datetime(2026, 10, 8, 16, 0, tzinfo=UTC)
+    assert DbTrainingSlot(db).try_acquire("dump-1", now=now, low_priority=True) is False
+    assert db.update_where.call_count == 1
+    where = db.update_where.call_args.args[2]
+    assert "NOT EXISTS" in where
+    assert "waiter.slot_name = 'waiting'" in where
+    assert "2026-10-08T15:57:00" in where
+
+
+def test_low_priority_scheme_waits_longer_than_a_regular_run() -> None:
+    calls: list[bool] = []
+
+    class _LowSlot(_Slot):
+        def try_acquire(  # type: ignore[override]
+            self, holder_run_id: str, *, now: datetime, low_priority: bool = False
+        ) -> bool:
+            calls.append(low_priority)
+            return len(calls) > 2
+
+    class _LowScheme(_Scheme):
+        low_priority = True
+
+    clock = {"t": 0.0}
+
+    def _sleep(seconds: float) -> None:
+        clock["t"] += 5 * 3600
+
+    step = WaitForTrainingSlotStep(
+        _LowScheme(),  # type: ignore[arg-type]
+        slot=_LowSlot(),  # type: ignore[arg-type]
+        memory_available=lambda: True,
+        sleep=_sleep,
+        monotonic=lambda: clock["t"],
+    )
+    step.run(MagicMock(), _context())  # type: ignore[arg-type]
+    assert calls == [True, True, True]
