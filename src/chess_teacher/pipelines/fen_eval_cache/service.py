@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import os
+import json
+import threading
+import time
 from collections.abc import Callable, Sequence
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from chess_teacher.pipelines.fen_eval_cache.engine_pool import EvalEnginePool
 from chess_teacher.pipelines.fen_eval_cache.keys import position_key
 from chess_teacher.pipelines.fen_eval_cache.payload import build_candidate_payload, payload_evals
 from chess_teacher.pipelines.fen_eval_cache.store import (
@@ -16,20 +18,26 @@ from chess_teacher.pipelines.fen_eval_cache.store import (
     PostgresEvalStore,
     StoredEval,
 )
-from chess_teacher.utils.chess_utils import StockfishEngine
+from chess_teacher.utils.chess_utils import (
+    MAX_STOCKFISH_WORKERS,
+    STOCKFISH_ENGINE_NAME,
+    StockfishEngine,
+    stockfish_worker_count,
+)
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.env_utils import get_optional_env_variable
 from chess_teacher.utils.logging import get_logger
 
 logger = get_logger()
 
-DEFAULT_ENGINE_NAME = "stockfish"
+DEFAULT_ENGINE_NAME = STOCKFISH_ENGINE_NAME
 DEFAULT_EVAL_DEPTH = 12
 DEFAULT_CANDIDATE_NODES = 50_000
 DEFAULT_MAX_PLY = 32
 DEFAULT_CAPACITY = 10_000
 _UNSET = object()
 _service: PositionEvalService | object | None = _UNSET
+_service_lock = threading.Lock()
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +55,7 @@ class PositionEval:
     eval_depth: int
     candidates: dict[str, Any]
     candidate_nodes: int
+    engine: str = ""
 
     @property
     def candidate_evals(self) -> dict[str, float]:
@@ -102,8 +111,17 @@ class PositionEvalService:
         self.max_ply = cache_max_ply() if max_ply is None else max_ply
         self.capacity = cache_capacity() if capacity is None else capacity
         self.engine_name = engine_name
-        self.n_workers = max(1, n_workers)
+        self.n_workers = max(1, min(n_workers, MAX_STOCKFISH_WORKERS))
+        if self.n_workers < n_workers:
+            logger.warning(
+                "Capping Stockfish workers from %s to %s (max=%s)",
+                n_workers,
+                self.n_workers,
+                MAX_STOCKFISH_WORKERS,
+            )
         self.stockfish_path = stockfish_path
+        self._remote_chunk: int | None = None
+        self._pool = EvalEnginePool(self.n_workers, stockfish_path, depth=DEFAULT_EVAL_DEPTH)
 
     def evaluate(
         self,
@@ -158,8 +176,13 @@ class PositionEvalService:
         touch_epds: list[str] = []
         to_compute: list[_ComputeJob] = []
 
+        stale_epds: set[str] = set()
         for epd, job in grouped.items():
             stored = memory_hits.get(epd) or durable_hits.get(epd)
+            if stored is not None and stored.engine != self.engine_name:
+                # Scores from another engine version are on a different scale.
+                stale_epds.add(epd)
+                stored = None
             if stored is None:
                 to_compute.append(job)
                 continue
@@ -192,15 +215,20 @@ class PositionEvalService:
                     logger.warning("Position eval cache touch failed", exc_info=True)
 
         computed = self._compute_jobs(to_compute, engine=engine)
+        self._adopt_local_engine(computed)
         writes: list[StoredEval] = []
         for job in to_compute:
             computed_result = computed.get(job.epd)
             if computed_result is None:
                 continue
             out[job.epd] = computed_result
-            stored = _to_stored(computed_result, engine=self.engine_name)
+            stored = _to_stored(computed_result, engine=computed_result.engine or self.engine_name)
             self._memory.upsert_many([stored])
-            if _should_persist(job.ply, self.max_ply, existing=job.existing is not None):
+            if _should_persist(
+                job.ply,
+                self.max_ply,
+                existing=job.existing is not None or job.epd in stale_epds,
+            ):
                 writes.append(stored)
 
         if writes and store is not None:
@@ -211,6 +239,19 @@ class PositionEvalService:
                 logger.warning("Position eval cache write failed", exc_info=True)
         self._memory.evict(self.capacity)
         return out
+
+    def _adopt_local_engine(self, computed: dict[str, PositionEval]) -> None:
+        """Follow the installed binary when it differs from the pinned version."""
+        for result in computed.values():
+            if result.engine and result.engine != self.engine_name:
+                logger.warning(
+                    "Installed engine is %s, expected %s; caching its scores under %s",
+                    result.engine,
+                    self.engine_name,
+                    result.engine,
+                )
+                self.engine_name = result.engine
+                return
 
     def _require_store(self) -> EvalStore | None:
         if cache_disabled():
@@ -243,45 +284,61 @@ class PositionEvalService:
             and _remote_eval_enabled()
         ):
             return self._compute_jobs_remote(jobs)
-        if (
-            engine is None
-            and self.n_workers > 1
-            and len(jobs) >= 2
-            and self._compute_scalar is None
-        ):
-            return self._compute_jobs_parallel(jobs)
-        return self._compute_jobs_serial(jobs, engine=engine)
+        if engine is not None and any(job.eval_depth != engine.depth for job in jobs):
+            engine = None
+        return self._compute_jobs_local(jobs, engine=engine)
 
     def _compute_jobs_remote(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
-        from chess_teacher.utils.engine_worker.client import EVAL_CHUNK, EngineWorkerClient
+        from chess_teacher.utils.engine_worker.client import (
+            EVAL_CHUNK,
+            EVAL_CHUNK_MAX_BYTES,
+            EVAL_CHUNK_START,
+            EVAL_CHUNK_TARGET_S,
+            EngineWorkerClient,
+        )
         from chess_teacher.utils.engine_worker.errors import (
+            EngineBuildMismatchError,
             EngineWorkerError,
             EngineWorkerUnreachableError,
         )
 
         client = EngineWorkerClient()
         out: dict[str, PositionEval] = {}
-        for start in range(0, len(jobs), EVAL_CHUNK):
-            chunk = jobs[start : start + EVAL_CHUNK]
+        start = 0
+        while start < len(jobs):
+            limit = self._remote_chunk or EVAL_CHUNK_START
+            chunk, payload = _remote_chunk(jobs[start : start + limit], EVAL_CHUNK_MAX_BYTES)
+            start += len(chunk)
+            began = time.monotonic()
             try:
                 result = client.run(
-                    "evaluate_positions",
-                    {"jobs": [_job_payload(job) for job in chunk]},
+                    "evaluate_positions", {"jobs": payload, "engine": self.engine_name}
                 )
             except EngineWorkerUnreachableError:
                 logger.warning(
                     "Engine worker unreachable; evaluating %s positions locally",
                     len(chunk),
                 )
-                if self.n_workers > 1 and len(chunk) >= 2 and self._compute_scalar is None:
-                    out.update(self._compute_jobs_parallel(chunk))
-                else:
-                    out.update(self._compute_jobs_serial(chunk))
+                out.update(self._compute_jobs_local(chunk))
                 continue
             except EngineWorkerError:
                 raise
+            self._remote_chunk = _next_remote_chunk(
+                limit,
+                len(chunk),
+                time.monotonic() - began,
+                target_s=EVAL_CHUNK_TARGET_S,
+                low=EVAL_CHUNK_START,
+                high=EVAL_CHUNK,
+            )
             if not isinstance(result, dict):
                 raise RuntimeError("evaluate_positions returned an invalid body")
+            remote_engine = result.get("engine")
+            if remote_engine != self.engine_name:
+                raise EngineBuildMismatchError(
+                    f"engine worker evaluated with {remote_engine or 'an unreported engine'}, "
+                    f"expected {self.engine_name}; update the engine worker image"
+                )
             for item in result.get("results") or []:
                 out[str(item["epd"])] = PositionEval(
                     epd=str(item["epd"]),
@@ -289,10 +346,11 @@ class PositionEvalService:
                     eval_depth=int(item["eval_depth"]),
                     candidates=dict(item.get("candidates") or {}),
                     candidate_nodes=int(item["candidate_nodes"]),
+                    engine=self.engine_name,
                 )
         return out
 
-    def _compute_jobs_serial(
+    def _compute_jobs_local(
         self,
         jobs: list[_ComputeJob],
         *,
@@ -306,35 +364,15 @@ class PositionEvalService:
                     out[job.epd] = result
             return out
 
-        def run(active: StockfishEngine) -> dict[str, PositionEval]:
-            computed: dict[str, PositionEval] = {}
-            for job in jobs:
-                result = _compute_with_engine(active, job)
-                if result is not None:
-                    computed[job.epd] = result
-            return computed
+        if engine is not None:
+            results = [_compute_with_engine(engine, job) for job in jobs]
+        else:
+            results = self._pool.compute(jobs, _compute_on_pooled_engine)
+        return {result.epd: result for result in results if result is not None}
 
-        if engine is not None and all(job.eval_depth == engine.depth for job in jobs):
-            return run(engine)
-
-        with StockfishEngine(depth=_max_depth(jobs), path=self.stockfish_path) as owned:
-            return run(owned)
-
-    def _compute_jobs_parallel(self, jobs: list[_ComputeJob]) -> dict[str, PositionEval]:
-        chunks = _split_jobs(jobs, self.n_workers)
-        out: dict[str, PositionEval] = {}
-        with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
-            futures = [
-                pool.submit(
-                    _compute_job_chunk_worker,
-                    chunk,
-                    self.stockfish_path,
-                )
-                for chunk in chunks
-            ]
-            for future in futures:
-                out.update(future.result())
-        return out
+    def close(self) -> None:
+        """Stop warm engines owned by this service."""
+        self._pool.close()
 
     def _compute_one_injected(self, job: _ComputeJob) -> PositionEval | None:
         existing = job.existing
@@ -361,7 +399,10 @@ class PositionEvalService:
                 return None
             evals = self._compute_candidates(job.fen, job.candidate_nodes)
             payload = build_candidate_payload(
-                evals, depth=job.eval_depth, num_nodes=job.candidate_nodes
+                evals,
+                depth=job.eval_depth,
+                num_nodes=job.candidate_nodes,
+                engine=self.engine_name,
             )
             nodes = job.candidate_nodes
         elif payload is None:
@@ -375,6 +416,7 @@ class PositionEvalService:
             eval_depth=int(depth),
             candidates=payload,
             candidate_nodes=int(nodes),
+            engine=self.engine_name,
         )
 
 
@@ -443,6 +485,7 @@ def _from_stored(row: StoredEval) -> PositionEval:
         eval_depth=row.eval_depth,
         candidates=row.candidates,
         candidate_nodes=row.candidate_nodes,
+        engine=row.engine,
     )
 
 
@@ -486,38 +529,76 @@ def _job_payload(job: _ComputeJob) -> dict[str, Any]:
     }
 
 
-def _max_depth(jobs: Sequence[_ComputeJob]) -> int:
-    return max((job.eval_depth for job in jobs), default=DEFAULT_EVAL_DEPTH)
+def _remote_chunk(
+    jobs: Sequence[_ComputeJob],
+    max_bytes: int,
+) -> tuple[list[_ComputeJob], list[dict[str, Any]]]:
+    """Longest prefix of ``jobs`` whose encoded payload fits ``max_bytes``."""
+    payload: list[dict[str, Any]] = []
+    size = 0
+    for job in jobs:
+        item = _job_payload(job)
+        size += len(json.dumps(item)) + 2
+        if payload and size > max_bytes:
+            break
+        payload.append(item)
+    return list(jobs[: len(payload)]), payload
 
 
-def _split_jobs(jobs: list[_ComputeJob], n_chunks: int) -> list[list[_ComputeJob]]:
-    if n_chunks <= 1 or not jobs:
-        return [jobs]
-    n_chunks = min(n_chunks, len(jobs))
-    size = (len(jobs) + n_chunks - 1) // n_chunks
-    return [jobs[index : index + size] for index in range(0, len(jobs), size)]
+def _next_remote_chunk(
+    current: int,
+    done: int,
+    elapsed_s: float,
+    *,
+    target_s: float,
+    low: int,
+    high: int,
+) -> int:
+    """Size the next chunk for about ``target_s`` of work, at most doubling."""
+    if done < current and elapsed_s <= target_s:
+        return current
+    fitted = int(done * target_s / max(elapsed_s, 0.001))
+    return max(low, min(high, current * 2, fitted))
+
+
+def _compute_on_pooled_engine(engine: StockfishEngine, job: _ComputeJob) -> PositionEval | None:
+    if engine.depth != job.eval_depth:
+        engine.set_depth(job.eval_depth)
+    try:
+        return _compute_with_engine(engine, job)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Stockfish evaluation failed for FEN {job.fen!r}: {str(exc) or type(exc).__name__}"
+        ) from exc
 
 
 def _compute_with_engine(engine: StockfishEngine, job: _ComputeJob) -> PositionEval | None:
+    engine_name = getattr(engine, "engine_name", DEFAULT_ENGINE_NAME)
     existing = job.existing
-    scalar = existing.eval_white_pov if existing is not None and not job.need_scalar else None
-    depth = existing.eval_depth if existing is not None and not job.need_scalar else job.eval_depth
-    payload = existing.candidates if existing is not None and not job.need_candidates else None
+    need_scalar = job.need_scalar
+    need_candidates = job.need_candidates
+    if existing is not None and existing.engine != engine_name:
+        existing = None
+        need_scalar = True
+        need_candidates = job.candidate_nodes > 0
+    scalar = existing.eval_white_pov if existing is not None and not need_scalar else None
+    depth = existing.eval_depth if existing is not None and not need_scalar else job.eval_depth
+    payload = existing.candidates if existing is not None and not need_candidates else None
     nodes = (
         existing.candidate_nodes
-        if existing is not None and not job.need_candidates
+        if existing is not None and not need_candidates
         else job.candidate_nodes
     )
-    if job.need_scalar:
+    if need_scalar:
         computed = engine.evaluate_white_pov_pawns(job.fen)
         if computed is None:
             return None
         scalar = computed
         depth = job.eval_depth
-    if job.need_candidates:
+    if need_candidates:
         evals = engine.evaluate_all_legal_moves_white_pov(job.fen, num_nodes=job.candidate_nodes)
         payload = build_candidate_payload(
-            evals, depth=job.eval_depth, num_nodes=job.candidate_nodes
+            evals, depth=job.eval_depth, num_nodes=job.candidate_nodes, engine=engine_name
         )
         nodes = job.candidate_nodes
     elif payload is None:
@@ -531,40 +612,34 @@ def _compute_with_engine(engine: StockfishEngine, job: _ComputeJob) -> PositionE
         eval_depth=int(depth),
         candidates=payload,
         candidate_nodes=int(nodes),
+        engine=engine_name,
     )
 
 
-def _compute_job_chunk_worker(
-    jobs: list[_ComputeJob],
-    stockfish_path: str | None,
-) -> dict[str, PositionEval]:
-    out: dict[str, PositionEval] = {}
-    with StockfishEngine(depth=_max_depth(jobs), path=stockfish_path) as engine:
-        for job in jobs:
-            result = _compute_with_engine(engine, job)
-            if result is not None:
-                out[job.epd] = result
-    return out
-
-
 def _default_workers() -> int:
-    if env := get_optional_env_variable("STOCKFISH_WORKERS"):
-        return max(1, int(env))
-    if hasattr(os, "sched_getaffinity"):
-        cpu_count = len(os.sched_getaffinity(0))
-    else:
-        cpu_count = os.cpu_count() or 1
-    return max(1, cpu_count - 1)
+    return stockfish_worker_count()
 
 
 def get_position_eval_service() -> PositionEvalService:
     global _service
-    if _service is not _UNSET and _service is not None:
-        return _service  # type: ignore[return-value]
-    _service = PositionEvalService(n_workers=_default_workers())
-    return _service
+    with _service_lock:
+        if _service is not _UNSET and _service is not None:
+            return _service  # type: ignore[return-value]
+        _service = PositionEvalService(n_workers=_default_workers())
+        return _service
+
+
+def close_position_eval_engines() -> None:
+    """Release warm engines before other heavy work, such as training, starts."""
+    with _service_lock:
+        service = _service
+    if isinstance(service, PositionEvalService):
+        service.close()
 
 
 def reset_position_eval_service_for_tests(service: PositionEvalService | None = None) -> None:
     global _service
+    previous = _service
     _service = service if service is not None else _UNSET
+    if isinstance(previous, PositionEvalService) and previous is not service:
+        previous.close()

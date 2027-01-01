@@ -35,11 +35,19 @@ PLAY_TIMEOUT_S = 30.0
 # Keras can stall a job poll past the 3 s health timeout.
 POLL_TIMEOUT_S = 30.0
 POLL_INTERVAL_S = 15.0
+# Eval chunks take seconds to a few minutes, and the caller waits on each one.
+EVAL_POLL_INTERVAL_S = 5.0
 POLL_TIMEOUT_RETRIES = 3
 EVALUATE_DEADLINE_S = 30 * 60
 TRAIN_DEADLINE_S = 6 * 60 * 60
 PRESIGN_TTL_S = 8 * 60 * 60
-EVAL_CHUNK = 200
+# Eval chunks start small and grow toward this cap while they stay quick,
+# so a slow or older worker keeps well inside EVALUATE_DEADLINE_S.
+EVAL_CHUNK = 2000
+EVAL_CHUNK_START = 200
+EVAL_CHUNK_TARGET_S = 120.0
+# Stay under the worker's 2 MB control-body limit, including on older workers.
+EVAL_CHUNK_MAX_BYTES = 1_500_000
 
 _PLAY_OPS = frozenset({"load_model", "choose_move", "unload_model"})
 _TRAIN_OPS = frozenset({"fit", "score", "score_weights"})
@@ -122,7 +130,8 @@ class EngineWorkerClient:
             "POST",
             "/jobs",
             payload={"op": op, "payload": payload, "idempotency_key": idempotency_key},
-            timeout=HEALTH_TIMEOUT_S,
+            # A large eval chunk can need longer than the health probe.
+            timeout=POLL_TIMEOUT_S if op == "evaluate_positions" else HEALTH_TIMEOUT_S,
         )
         if not isinstance(body, dict) or not body.get("job_id"):
             raise EngineWorkerRejectedError(f"{op} did not return a job id")
@@ -137,7 +146,13 @@ class EngineWorkerClient:
             raise EngineWorkerRejectedError("job poll returned an invalid body")
         return body
 
-    def wait(self, job_id: str, *, deadline_s: float) -> Any:
+    def wait(
+        self,
+        job_id: str,
+        *,
+        deadline_s: float,
+        poll_interval_s: float = POLL_INTERVAL_S,
+    ) -> Any:
         """Poll until the job finishes. A lost job or a deadline is unreachable."""
         deadline = self._monotonic() + deadline_s
         cursor = 0
@@ -175,12 +190,16 @@ class EngineWorkerClient:
                 raise EngineWorkerRejectedError(str(current.get("error") or job_id))
             if self._monotonic() >= deadline:
                 raise EngineWorkerUnreachableError(f"job {job_id} exceeded {deadline_s:.0f}s")
-            self._sleep(min(POLL_INTERVAL_S, max(0.0, deadline - self._monotonic())))
+            self._sleep(min(poll_interval_s, max(0.0, deadline - self._monotonic())))
 
     def run(self, op: str, payload: dict[str, Any], *, idempotency_key: str | None = None) -> Any:
-        deadline = EVALUATE_DEADLINE_S if op == "evaluate_positions" else TRAIN_DEADLINE_S
         submitted = self.submit(op, payload, idempotency_key=idempotency_key)
-        return self.wait(str(submitted["job_id"]), deadline_s=deadline)
+        job_id = str(submitted["job_id"])
+        if op == "evaluate_positions":
+            return self.wait(
+                job_id, deadline_s=EVALUATE_DEADLINE_S, poll_interval_s=EVAL_POLL_INTERVAL_S
+            )
+        return self.wait(job_id, deadline_s=TRAIN_DEADLINE_S)
 
     def put_input(self, job_id: str, name: str, data: bytes) -> None:
         self._request_bytes(

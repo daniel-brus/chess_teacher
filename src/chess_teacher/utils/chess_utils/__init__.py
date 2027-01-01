@@ -31,16 +31,21 @@ from chess_teacher.utils.chess_utils.move_analysis import (
     move_is_promotion,
 )
 from chess_teacher.utils.chess_utils.stockfish import (
+    MAX_STOCKFISH_WORKERS,
+    STOCKFISH_ENGINE_NAME,
     StockfishEngine,
     evaluation_to_white_pov_pawns,
     game_over_white_pov_pawns,
     stockfish_uci_parameters,
+    stockfish_worker_count,
 )
 
 __all__ = [
     "ATTACKER_WEIGHT",
     "HANGING_VULNERABILITY_WEIGHT",
+    "MAX_STOCKFISH_WORKERS",
     "PIECE_VALUES",
+    "STOCKFISH_ENGINE_NAME",
     "Color",
     "Reason",
     "Result",
@@ -68,4 +73,5 @@ __all__ = [
     "move_is_en_passant",
     "move_is_promotion",
     "stockfish_uci_parameters",
+    "stockfish_worker_count",
 ]

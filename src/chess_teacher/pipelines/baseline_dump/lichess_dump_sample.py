@@ -189,11 +189,12 @@ def sample_lichess_chains(
 ) -> dict[tuple[str, str], LichessDumpSample]:
     """Sample every requested speed and bucket from one PGN text stream.
 
-    The stream is read once. Headers decide which games can enter a requested
+    The stream is read once, and reading stops when every requested chain has
+    reached ``records_cap``. Headers decide which games can enter a requested
     chain. Only those games get a full move parse, and that parse can run in
-    worker processes. Each chain keeps its own per-player reservoirs, so one
-    monthly pass can fill every requested baseline. A chain seed is derived
-    from ``seed``, speed, and bucket unless ``derive_chain_seeds`` is false.
+    worker processes. Each chain keeps its own per-player reservoirs. A chain
+    seed is derived from ``seed``, speed, and bucket unless
+    ``derive_chain_seeds`` is false.
     """
     if not chains:
         raise ValueError("at least one speed and bucket chain is required")
@@ -243,9 +244,11 @@ def sample_lichess_chains(
         workers,
     )
     pending: list[str] = []
+    # Full chains drop out, so their games are no longer parsed.
+    open_chains = list(normalized)
 
     def flush_pending(pool: ProcessPoolExecutor | None) -> None:
-        nonlocal games_eligible, last_progress_at
+        nonlocal games_eligible, last_progress_at, open_chains
         if not pending:
             return
         parsed_games = _parse_candidate_batch(pending, pool)
@@ -256,10 +259,11 @@ def sample_lichess_chains(
             games_eligible += 1
             _offer_parsed_game(
                 parsed,
-                chains=normalized,
+                chains=open_chains,
                 reservoirs=reservoirs,
                 convert_rating=convert_rating,
             )
+        open_chains = [key for key in open_chains if not reservoirs[key].full()]
         last_progress_at = _maybe_log_sample_progress(
             games_read=games_read,
             games_eligible=games_eligible,
@@ -278,13 +282,15 @@ def sample_lichess_chains(
             games_read += 1
             if _game_text_is_candidate(
                 game_text,
-                chains=normalized,
+                chains=open_chains,
                 convert_rating=convert_rating,
             ):
                 games_candidate += 1
                 pending.append(game_text)
                 if len(pending) >= parse_batch_size:
                     flush_pending(pool)
+                    if not open_chains:
+                        break
             last_progress_at = _maybe_log_sample_progress(
                 games_read=games_read,
                 games_eligible=games_eligible,
@@ -421,54 +427,35 @@ class _PlayerReservoir:
 
 
 class _ChainReservoir:
-    """Keep a bounded, whole-scan sample of labeled sides for one bucket.
+    """Keep the first ``record_cap`` labeled sides for one bucket.
 
-    Each player still keeps at most ``player_cap`` games. Once ``record_cap``
-    labeled sides are held, later sides replace a random kept side with the
-    usual reservoir probability, so the kept set is not biased toward the
-    start of the dump.
+    Each player still keeps at most ``player_cap`` games. Once the record cap
+    is full, later sides are ignored and the caller can stop reading.
     """
 
     def __init__(self, player_cap: int, record_cap: int, rng: random.Random) -> None:
         self.player_cap = player_cap
         self.record_cap = record_cap
         self.rng = rng
-        self.seen = 0
         self.players: dict[str, _PlayerReservoir] = {}
+        self._kept = 0
 
     def kept(self) -> int:
-        return sum(len(reservoir.items) for reservoir in self.players.values())
+        return self._kept
+
+    def full(self) -> bool:
+        return self._kept >= self.record_cap
 
     def offer(self, record: SampledGameRecord) -> None:
-        self.seen += 1
+        if self.full():
+            return
         reservoir = self.players.get(record.label_player)
         if reservoir is None:
             reservoir = _PlayerReservoir(self.player_cap, self.rng)
             self.players[record.label_player] = reservoir
-        would_grow = len(reservoir.items) < reservoir.cap
-        if self.kept() < self.record_cap or not would_grow:
-            reservoir.offer(record)
-            if not reservoir.items:
-                del self.players[record.label_player]
-            return
-        if self.rng.randrange(self.seen) >= self.record_cap:
-            if not reservoir.items:
-                del self.players[record.label_player]
-            return
-        self._drop_random()
-        if record.label_player not in self.players:
-            self.players[record.label_player] = reservoir
+        before = len(reservoir.items)
         reservoir.offer(record)
-
-    def _drop_random(self) -> None:
-        pick = self.rng.randrange(self.kept())
-        for player, reservoir in list(self.players.items()):
-            if pick < len(reservoir.items):
-                reservoir.items.pop(pick)
-                if not reservoir.items:
-                    del self.players[player]
-                return
-            pick -= len(reservoir.items)
+        self._kept += len(reservoir.items) - before
 
 
 def _flatten_reservoirs(

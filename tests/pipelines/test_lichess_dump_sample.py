@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from chess_teacher.pipelines.baseline_dump import lichess_dump_sample
 from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
     DEFAULT_GAMES_PER_PLAYER_CAP,
     DEFAULT_RECORDS_PER_BUCKET_CAP,
@@ -209,11 +210,58 @@ def test_sample_logs_start_and_done(caplog: pytest.LogCaptureFixture) -> None:
 
 
 def test_records_cap_bounds_kept_labeled_sides() -> None:
-    sample = _sample(records_cap=3)
+    with FIXTURE_PGN.open(encoding="utf-8") as stream:
+        sample = sample_lichess_chains(
+            stream,
+            chains=(("blitz", BUCKET),),
+            convert_rating=_identity_convert,
+            seed=7,
+            source_name=str(FIXTURE_PGN),
+            derive_chain_seeds=False,
+            records_cap=3,
+            parse_batch_size=1,
+        )[("blitz", BUCKET)]
     assert len(sample.records) == 3
     assert sample.manifest["records_cap"] == 3
-    again = _sample(records_cap=3)
+    assert sample.manifest["games_read"] < 13
+    with FIXTURE_PGN.open(encoding="utf-8") as stream:
+        again = sample_lichess_chains(
+            stream,
+            chains=(("blitz", BUCKET),),
+            convert_rating=_identity_convert,
+            seed=7,
+            source_name=str(FIXTURE_PGN),
+            derive_chain_seeds=False,
+            records_cap=3,
+            parse_batch_size=1,
+        )[("blitz", BUCKET)]
     assert again.records == sample.records
+    assert again.manifest["games_read"] == sample.manifest["games_read"]
+
+
+def test_games_for_full_chains_are_not_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    parsed: list[str] = []
+    original = lichess_dump_sample._parse_game_text
+
+    def spy(game_text: str):
+        game = original(game_text)
+        if game is not None:
+            parsed.append(game.speed)
+        return game
+
+    monkeypatch.setattr(lichess_dump_sample, "_parse_game_text", spy)
+    with FIXTURE_PGN.open(encoding="utf-8") as stream:
+        samples = sample_lichess_chains(
+            stream,
+            chains=(("blitz", BUCKET), ("rapid", "over_2200")),
+            convert_rating=_identity_convert,
+            seed=7,
+            source_name=str(FIXTURE_PGN),
+            records_cap=1,
+            parse_batch_size=1,
+        )
+    assert len(samples[("blitz", BUCKET)].records) == 1
+    assert parsed == ["blitz"]
 
 
 def test_unknown_bucket_and_speed_are_rejected() -> None:

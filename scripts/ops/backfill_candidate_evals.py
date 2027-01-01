@@ -23,6 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from multiprocessing import shared_memory
 from typing import Any
 
+from chess_teacher.pipelines.fen_eval_cache.service import get_position_eval_service
 from chess_teacher.pipelines.neural_network.model.candidate_eval import (
     CANDIDATE_STOCKFISH_DEPTH,
     CANDIDATE_STOCKFISH_NODES,
@@ -33,12 +34,12 @@ from chess_teacher.pipelines.preprocessing.fen_characteristic import (
     _PROGRESS_INT_BYTES,
     _advance_fen_progress,
     _completed_percent,
-    _default_fen_eval_workers,
     _split_fen_list,
     _sum_shared_fen_progress,
     _WorkerFenProgressTracker,
 )
 from chess_teacher.pipelines.preprocessing.moves import MoveCharacteristics
+from chess_teacher.utils.chess_utils import stockfish_worker_count
 from chess_teacher.utils.db.client import get_db_client
 from chess_teacher.utils.general_utils import quote_literal
 from chess_teacher.utils.logging import get_logger
@@ -150,6 +151,7 @@ def _process_rows(
                         evals,
                         depth=depth,
                         num_nodes=num_nodes,
+                        engine=get_position_eval_service().engine_name,
                     ),
                 )
                 done += 1
@@ -335,7 +337,7 @@ def main() -> int:
     parser.add_argument("--depth", type=int, default=CANDIDATE_STOCKFISH_DEPTH)
     parser.add_argument("--nodes", type=int, default=CANDIDATE_STOCKFISH_NODES)
     parser.add_argument("--limit", type=int, default=None)
-    parser.add_argument("--workers", type=int, default=_default_fen_eval_workers())
+    parser.add_argument("--workers", type=int, default=None)
     parser.add_argument(
         "--log-progress-percent",
         type=int,
@@ -352,7 +354,7 @@ def main() -> int:
         depth=args.depth,
         num_nodes=max(0, args.nodes),
         limit=args.limit,
-        workers=max(1, args.workers),
+        workers=stockfish_worker_count(args.workers),
         log_progress_percent=progress,
     )
 

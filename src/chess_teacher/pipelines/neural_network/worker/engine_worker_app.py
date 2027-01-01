@@ -146,10 +146,10 @@ class EngineWorkerApp:
 
     def close(self) -> None:
         self._closed = True
-        runner = self._runners.get("play")
-        close = getattr(runner, "close", None)
-        if close is not None:
-            close()
+        for runner in self._runners.values():
+            close = getattr(runner, "close", None)
+            if close is not None:
+                close()
 
     def _authorized(self, headers: dict[str, str]) -> bool:
         raw = ""

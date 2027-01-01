@@ -1,15 +1,28 @@
 from __future__ import annotations
 
+import os
+import subprocess
 from contextlib import AbstractContextManager
 
 import chess
 from stockfish import Stockfish  # type: ignore[import-untyped]
 
-from chess_teacher.utils.env_utils import get_env_variable, get_stockfish_path
+from chess_teacher.utils.env_utils import (
+    get_env_variable,
+    get_optional_env_variable,
+    get_stockfish_path,
+)
 from chess_teacher.utils.process_utils import WorkerSafeLogger
 
 _DEFAULT_STOCKFISH_THREADS = 1
 _DEFAULT_STOCKFISH_HASH_MB = 32
+# Four one-thread engines were the fastest mix on the laptop bench.
+# Extra engines slowed down once they shared cache and memory bandwidth.
+MAX_STOCKFISH_WORKERS = 4
+# Engine version whose scores the eval cache and the remote worker accept.
+# Keep in step with STOCKFISH_TAG in the dockerfile.
+STOCKFISH_ENGINE_NAME = "stockfish-19"
+_QUIT_TIMEOUT_S = 5.0
 
 _logger = WorkerSafeLogger(__name__)
 
@@ -64,6 +77,45 @@ def elo_pick_depth(elo: int) -> int:
     return 1 + int(level)
 
 
+def stockfish_worker_count(requested: int | None = None) -> int:
+    """Stockfish processes for one eval batch.
+
+    ``requested`` overrides ``STOCKFISH_WORKERS``. The result is never more than
+    ``MAX_STOCKFISH_WORKERS``, and never more than the CPUs left after reserving
+    one for the rest of the process.
+    """
+    if hasattr(os, "sched_getaffinity"):
+        cpu_count = len(os.sched_getaffinity(0))
+    else:
+        cpu_count = os.cpu_count() or 1
+    available = max(1, cpu_count - 1)
+    limit = min(available, MAX_STOCKFISH_WORKERS)
+    source = "requested"
+    if requested is None:
+        raw = get_optional_env_variable("STOCKFISH_WORKERS")
+        source = "STOCKFISH_WORKERS" if raw else "default"
+        requested = int(raw) if raw else limit
+    workers = max(1, min(requested, limit))
+    if workers < requested:
+        _logger.warning(
+            "Capping Stockfish workers from %s to %s (source=%s, cpus=%s, max=%s)",
+            requested,
+            workers,
+            source,
+            cpu_count,
+            MAX_STOCKFISH_WORKERS,
+        )
+    else:
+        _logger.info(
+            "Using %s Stockfish worker(s) (source=%s, cpus=%s, max=%s)",
+            workers,
+            source,
+            cpu_count,
+            MAX_STOCKFISH_WORKERS,
+        )
+    return workers
+
+
 def stockfish_uci_parameters(
     *,
     threads: int | None = None,
@@ -103,6 +155,7 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
         self.path = path or get_stockfish_path()
         self._uci_parameters = stockfish_uci_parameters(threads=threads, hash_mb=hash_mb)
         self._engine: Stockfish | None = None
+        self.engine_name = STOCKFISH_ENGINE_NAME
 
     def __enter__(self) -> StockfishEngine:
         _logger.info(
@@ -117,23 +170,53 @@ class StockfishEngine(AbstractContextManager["StockfishEngine"]):
             depth=self.depth,
             parameters=self._uci_parameters,
         )
+        major = self._engine.get_stockfish_major_version()
+        minor = self._engine.get_stockfish_minor_version()
+        self.engine_name = f"stockfish-{major}.{minor}" if minor else f"stockfish-{major}"
         if self.elo is not None:
             self._engine.set_elo_rating(self.elo)
             self._engine.set_depth(self.depth)
         return self
 
+    def set_depth(self, depth: int) -> None:
+        """Change the scalar search depth on an engine that is already running."""
+        self.depth = depth
+        self._require_engine().set_depth(depth)
+
     def __exit__(self, *args: object) -> None:
-        if self._engine is not None:
-            _logger.info("Stopping Stockfish engine path=%s", self.path)
-            try:
-                self._engine.send_quit_command()
-            except OSError:
-                _logger.warning(
-                    "Stockfish quit command failed path=%s",
-                    self.path,
-                    exc_info=True,
-                )
+        if self._engine is None:
+            return
+        _logger.info("Stopping Stockfish engine path=%s", self.path)
+        process = getattr(self._engine, "_stockfish", None)
+        if process is None:
             self._engine = None
+            return
+        # ``send_quit_command`` waits forever on a wedged engine, so ask directly.
+        try:
+            if process.poll() is None and process.stdin is not None:
+                process.stdin.write("quit\n")
+                process.stdin.flush()
+            process.wait(timeout=_QUIT_TIMEOUT_S)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            _logger.warning("Stockfish did not quit; killing it path=%s", self.path)
+        self.kill()
+
+    def kill(self) -> None:
+        """Force-stop the engine process and release its pipes."""
+        engine = self._engine
+        self._engine = None
+        process = getattr(engine, "_stockfish", None)
+        if process is None:
+            return
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        for pipe in (process.stdin, process.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
     def evaluate_white_pov_pawns(self, fen: str) -> float | None:
         """Evaluate a single FEN; return ``None`` when the FEN string is unusable."""
