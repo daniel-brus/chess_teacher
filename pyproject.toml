@@ -1,6 +1,6 @@
 [project]
 name = "chess-teacher"
-version = "0.21.1"
+version = "0.22.0"
 
 [tool.setuptools.packages.find]
 where = ["src"]
