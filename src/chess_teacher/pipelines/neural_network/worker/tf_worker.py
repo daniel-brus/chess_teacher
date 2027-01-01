@@ -22,6 +22,7 @@ def fit_model(
     weights_path: Path | None,
     epochs: int | None = None,
     batch_size: int | None = None,
+    learning_rate: float | None = None,
 ) -> dict[str, Any]:
     """Fit the active hybrid board-state model and return its file and metrics."""
     from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
@@ -31,6 +32,10 @@ def fit_model(
         trainer_kwargs["epochs"] = epochs
     if batch_size is not None:
         trainer_kwargs["batch_size"] = batch_size
+    if learning_rate is not None:
+        # An explicit rate applies whether or not parent weights load.
+        trainer_kwargs["learning_rate"] = learning_rate
+        trainer_kwargs["warm_learning_rate"] = learning_rate
     model, metrics = HybridBoardTrainer(**trainer_kwargs).fit(datums, weights_path=weights_path)
     out_path = Path(tempfile.mkdtemp(prefix="scheme_model_")) / "model.keras"
     HybridBoardTrainer.save(model, out_path)

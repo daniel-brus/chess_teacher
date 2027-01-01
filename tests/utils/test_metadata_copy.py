@@ -89,3 +89,25 @@ tables:
     )
     with pytest.raises(MetadataError, match="must not redefine"):
         TableMetadata(key="games", yaml_path=copied)
+
+
+def test_metadata_yaml_is_parsed_once(tmp_path: Path) -> None:
+    path = tmp_path / "cached.yml"
+    path.write_text(
+        """
+tables:
+  games:
+    schema: one
+    table: games
+    columns:
+      - name: id
+        data_type: text
+        nullable: false
+""",
+        encoding="utf-8",
+    )
+    first = TableMetadata(key="games", yaml_path=path)
+    path.unlink()
+    second = TableMetadata(key="games", yaml_path=str(path))
+    assert second == first
+    assert second is not first

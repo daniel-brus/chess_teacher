@@ -242,3 +242,26 @@ def _handler(app: EngineWorkerApp):
             return
 
     return Handler
+
+
+def test_bulk_evaluation_does_not_block_regular_evaluation() -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    def bulk(_op: str, _payload: dict) -> dict:
+        started.set()
+        assert release.wait(5)
+        return {"results": ["bulk"]}
+
+    app = EngineWorkerApp(
+        "secret",
+        {"evaluate": lambda _op, _payload: {"results": ["regular"]}, "evaluate_bulk": bulk},
+    )
+    first = _submit(app, "evaluate_positions", {"bulk": True})
+    assert started.wait(2)
+    second = _submit(app, "evaluate_positions", {})
+    assert _wait_done(app, second["job_id"])
+    assert app._jobs[second["job_id"]].result == {"results": ["regular"]}
+    release.set()
+    assert _wait_done(app, first["job_id"])
+    assert app._jobs[first["job_id"]].result == {"results": ["bulk"]}

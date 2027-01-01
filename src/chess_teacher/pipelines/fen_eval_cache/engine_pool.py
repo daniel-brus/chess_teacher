@@ -41,7 +41,7 @@ class EvalEnginePool:
         workers: int,
         stockfish_path: str | None = None,
         *,
-        depth: int = 12,
+        depth: int = 10,
         idle_s: float = DEFAULT_IDLE_S,
         engine_factory: Callable[[], StockfishEngine] | None = None,
     ) -> None:

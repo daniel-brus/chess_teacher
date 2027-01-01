@@ -83,7 +83,7 @@ def test_evaluate_needs_only_fen_and_ply() -> None:
     )
     result = service.evaluate(_START, 8)
     assert result.eval_white_pov == pytest.approx(0.1)
-    assert result.candidate_nodes == 50_000
+    assert result.candidate_nodes == 25_000
 
 
 def test_store_if_any_ply_on_the_page_is_early() -> None:

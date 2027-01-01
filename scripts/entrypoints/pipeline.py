@@ -31,8 +31,8 @@ def main() -> int:
         default=PipelineMode.INCREMENTAL,
         help=(
             "Pipeline run mode: incremental (default), retry (re-load ingested+failed), "
-            "reprocess (re-load all storage folders + upsert), or full_reload (same folders "
-            "+ full_sync deletes in preprocessing and raw_games load."
+            "or reprocess (re-load all storage folders + upsert, and delete preprocessed "
+            "rows that are no longer produced)."
         ),
     )
     parser.add_argument(

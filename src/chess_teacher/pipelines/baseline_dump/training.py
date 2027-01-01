@@ -1,13 +1,16 @@
 """Train one rating-band baseline from the dump tables.
 
 Uses the existing training steps. It does not write the live baseline model
-table, and it does not promote. Each round uses the dump batch and epoch
-settings. The job repeats rounds until the dump queue is empty.
+table, and it does not promote. Each round uses the dump batch size and a
+scheduled epoch count and learning rate. The job repeats rounds until the dump queue is empty.
 """
 
 from __future__ import annotations
 
 import json
+import math
+import random
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -35,13 +38,46 @@ from chess_teacher.pipelines.neural_network.training.training_scheme import (
 )
 from chess_teacher.utils.db.client import DatabaseClient
 from chess_teacher.utils.general_utils import get_current_datetime
+from chess_teacher.utils.logging import get_logger
 
-# Far above the live 10,000-move incremental batch. The job still repeats
-# rounds, because one bucket can hold more moves than one fit should load.
-DUMP_MAX_MOVES_PER_BATCH = 50_000
+logger = get_logger()
+
+# Above the live 10,000-move incremental batch, but small enough to bound
+# memory and training-slot hold time. The job repeats rounds until empty.
+DUMP_MAX_MOVES_PER_BATCH = 20_000
 DUMP_MAX_MOVES_PER_VAL_EVAL = 20_000
-DUMP_EPOCHS = 40
 DUMP_BATCH_SIZE = 128
+DUMP_EVAL_EVERY = 3
+# Smallest top-1 gain that counts as progress for early stopping.
+DUMP_PLATEAU_MIN_DELTA = 0.002
+
+
+@dataclass(frozen=True)
+class DumpRoundPlan:
+    epochs: int
+    learning_rate: float
+    evaluate: bool
+
+
+def plan_dump_round(
+    round_index: int,
+    total_rounds: int,
+    *,
+    cold_start: bool,
+    last: bool = False,
+) -> DumpRoundPlan:
+    """Epochs and learning rate for one round. Phases scale with the bucket size."""
+    early = min(4, max(1, total_rounds // 4))
+    settle = min(15, total_rounds // 5)
+    final = last or round_index >= total_rounds - 1
+    evaluate = round_index == 0 or final or (round_index + 1) % DUMP_EVAL_EVERY == 0
+    if round_index == 0 and cold_start:
+        return DumpRoundPlan(10, 1e-3, evaluate)
+    if last or round_index >= total_rounds - settle:
+        return DumpRoundPlan(1, 1e-4, evaluate)
+    if cold_start and round_index <= early:
+        return DumpRoundPlan(4, 1e-3, evaluate)
+    return DumpRoundPlan(2, 3e-4, evaluate)
 
 
 class DumpBaselineTraining:
@@ -49,16 +85,75 @@ class DumpBaselineTraining:
 
     split_version = DEFAULT_SPLIT_SALT
     min_new_moves = 1
+    # Back-to-back rounds must let waiting user and nightly training go first.
+    low_priority = True
     considers_parent_baseline = False
-    epochs = DUMP_EPOCHS
+    epochs = 10
+    learning_rate = 1e-3
     batch_size = DUMP_BATCH_SIZE
+    # Every scored round uses the same validation games, so the curve is comparable.
+    score_parent = False
 
-    def __init__(self, *, speed: str, bucket: str, account_id: str, artifact_dir: Path) -> None:
+    def __init__(
+        self,
+        *,
+        speed: str,
+        bucket: str,
+        account_id: str,
+        artifact_dir: Path,
+        plateau_patience: int = 0,
+    ) -> None:
         self.speed = speed
         self.bucket = bucket
         self.account_id = account_id
         self.artifact_dir = artifact_dir
         self.pipeline_name = f"dump_baseline_{speed}_{bucket}"
+        self.plateau_patience = plateau_patience
+        self._total_rounds = 0
+        self._cold_start = True
+        self._evaluate = True
+        self._best_top1: float | None = None
+        self._stale_evals = 0
+        self._settling = False
+
+    def plan_round(self, db_client: DatabaseClient, *, round_index: int, pending: int) -> None:
+        """Set this round's fit settings before the training steps are built."""
+        if round_index == 0:
+            self._total_rounds = math.ceil(pending / DUMP_MAX_MOVES_PER_BATCH)
+            self._cold_start = self.resolve_parent(db_client) is None
+        self._settling = self._plateaued()
+        plan = plan_dump_round(
+            round_index, self._total_rounds, cold_start=self._cold_start, last=self._settling
+        )
+        self.epochs = plan.epochs
+        self.learning_rate = plan.learning_rate
+        self._evaluate = plan.evaluate or pending <= DUMP_MAX_MOVES_PER_BATCH
+        logger.info(
+            "Dump round plan pipeline=%s round=%s/%s epochs=%s lr=%s evaluate=%s",
+            self.pipeline_name,
+            round_index + 1,
+            self._total_rounds,
+            self.epochs,
+            self.learning_rate,
+            self._evaluate,
+        )
+
+    def finished_early(self) -> bool:
+        """True once the settling round after a plateau has run."""
+        return self._settling
+
+    def _plateaued(self) -> bool:
+        return self.plateau_patience > 0 and self._stale_evals >= self.plateau_patience
+
+    def _note_score(self, metrics: dict[str, Any]) -> None:
+        top1 = metrics.get("val_top1_overall")
+        if not isinstance(top1, (int, float)):
+            return
+        if self._best_top1 is None or top1 >= self._best_top1 + DUMP_PLATEAU_MIN_DELTA:
+            self._best_top1 = float(top1)
+            self._stale_evals = 0
+        else:
+            self._stale_evals += 1
 
     def _store(self, db_client: DatabaseClient) -> TrainingDataStore:
         return TrainingDataStore(
@@ -107,14 +202,20 @@ class DumpBaselineTraining:
         )
 
     def load_train_batch(self, db_client: DatabaseClient) -> tuple[list[TrainingDatum], list[str]]:
-        return self._store(db_client).fetch_unprocessed_train_batch(
+        datums, game_ids = self._store(db_client).fetch_unprocessed_train_batch(
             split_version=self.split_version,
             flag_column=PROCESSED_FLAG_BASELINE,
             extra_where=self._where(),
             limit=DUMP_MAX_MOVES_PER_BATCH,
         )
+        # The queue is grouped by game and the trainer keeps that order.
+        datums = list(datums)
+        random.Random(game_ids[0] if game_ids else 0).shuffle(datums)
+        return datums, game_ids
 
     def load_eval_datums(self, db_client: DatabaseClient) -> list[TrainingDatum]:
+        if not self._evaluate:
+            return []
         return load_registry_val_datums(
             db_client,
             split_version=self.split_version,
@@ -134,9 +235,12 @@ class DumpBaselineTraining:
     ) -> tuple[Any, dict[str, float]]:
         from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
 
-        return HybridBoardTrainer(epochs=self.epochs, batch_size=self.batch_size).fit(
-            datums, weights_path=weights_path
-        )
+        return HybridBoardTrainer(
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+            learning_rate=self.learning_rate,
+            warm_learning_rate=self.learning_rate,
+        ).fit(datums, weights_path=weights_path)
 
     def save(self, model: Any, path: Path) -> None:
         from chess_teacher.pipelines.neural_network.model.board_encoder import HybridBoardTrainer
@@ -188,6 +292,13 @@ class DumpBaselineTraining:
             "mlflow_run_id": mlflow_run_id,
             "metrics": json.loads(metrics_json) if metrics_json else {},
         }
+        self._note_score(payload["metrics"])
+        logger.info(
+            "Dump round result pipeline=%s version=%s metrics=%s",
+            self.pipeline_name,
+            version,
+            metrics_json,
+        )
         (self.artifact_dir / f"{version}.json").write_text(
             json.dumps(payload, indent=2) + "\n",
             encoding="utf-8",
@@ -201,6 +312,7 @@ class DumpBaselineTraining:
             weights_uri=model_uri,
             compatible=True,
             kind="dump_baseline",
+            payload=row,
         )
 
     def mark_trained(self, db_client: DatabaseClient, game_ids: list[str]) -> None:

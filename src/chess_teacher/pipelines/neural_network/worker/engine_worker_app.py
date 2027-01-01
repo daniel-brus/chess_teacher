@@ -18,7 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from chess_teacher.pipelines.neural_network.worker.engine_contract import advertised_contracts
-from chess_teacher.pipelines.neural_network.worker.engine_worker_lanes import admit, lane_for
+from chess_teacher.pipelines.neural_network.worker.engine_worker_lanes import (
+    QUEUE_LANES,
+    admit,
+    lane_for,
+)
 from chess_teacher.pipelines.neural_network.worker.engine_worker_log import engine_log_sink
 from chess_teacher.utils.engine_worker.client import build_id
 from chess_teacher.utils.env_utils import get_optional_env_variable
@@ -97,10 +101,8 @@ class EngineWorkerApp:
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
         self._idempotency: dict[str, str] = {}
-        self._queues: dict[str, deque[str]] = {
-            name: deque() for name in ("train", "strength", "evaluate")
-        }
-        self._running: dict[str, int] = {name: 0 for name in ("train", "strength", "evaluate")}
+        self._queues: dict[str, deque[str]] = {name: deque() for name in QUEUE_LANES}
+        self._running: dict[str, int] = {name: 0 for name in QUEUE_LANES}
         self._play_open = False
         self._play_last = 0.0
         self._closed = False
@@ -170,12 +172,7 @@ class EngineWorkerApp:
 
     def _health(self) -> dict[str, Any]:
         with self._lock:
-            lanes = {
-                "play": 1 if self._play_open else 0,
-                "train": self._running["train"],
-                "strength": self._running["strength"],
-                "evaluate": self._running["evaluate"],
-            }
+            lanes = {"play": 1 if self._play_open else 0, **self._running}
         return {
             "build_id": build_id(),
             "stockfish_path": get_optional_env_variable("STOCKFISH_PATH"),
@@ -194,7 +191,8 @@ class EngineWorkerApp:
         if not isinstance(payload, dict):
             return 400, {"error": "payload must be an object"}
         try:
-            lane = lane_for(op)
+            # A payload flag keeps older workers serving the job in the shared lane.
+            lane = lane_for(op, bulk=payload.get("bulk") is True)
         except KeyError:
             return 400, {"error": f"unknown op {op}"}
         if lane.name == "play":
@@ -512,6 +510,7 @@ def serve(token: str, host: str, port: int, runners: dict[str, Runner] | None = 
 
 def default_runners() -> dict[str, Runner]:
     from chess_teacher.pipelines.neural_network.worker.engine_worker_runners import (
+        evaluate_bulk_runner,
         evaluate_runner,
         play_runner,
         strength_runner,
@@ -521,6 +520,7 @@ def default_runners() -> dict[str, Runner]:
     return {
         "train": train_runner,
         "evaluate": evaluate_runner,
+        "evaluate_bulk": evaluate_bulk_runner,
         "strength": strength_runner,
         "play": play_runner,
     }

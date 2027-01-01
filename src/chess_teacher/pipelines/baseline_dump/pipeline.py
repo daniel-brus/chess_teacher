@@ -6,7 +6,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from chess_teacher.pipelines.baseline_dump.cleanup import cleanup_dump_bucket
 from chess_teacher.pipelines.baseline_dump.ingest import bucket_username, ensure_dump_account
+from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
+    DEFAULT_RECORDS_PER_BUCKET_CAP,
+)
 from chess_teacher.pipelines.baseline_dump.pipeline_steps import (
     DUMP_SAMPLES_EXTRA,
     StreamSampleDumpStep,
@@ -52,12 +56,15 @@ def build_dump_sample_pipeline(
     month: str,
     chains: Sequence[tuple[str, str]],
     seed: int = 0,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
 ) -> Pipeline:
     """Stream the monthly dump once and write sampled JSONL for each chain."""
     return Pipeline(
         name=f"dump_sample_{month}",
         user_id=f"dump:{month}",
-        steps=[StreamSampleDumpStep(month=month, chains=chains, seed=seed)],
+        steps=[
+            StreamSampleDumpStep(month=month, chains=chains, seed=seed, records_cap=records_cap)
+        ],
         lock_timeout_hours=_DUMP_LOCK_HOURS,
     )
 
@@ -87,9 +94,12 @@ def run_dump_sample_pipeline(
     month: str,
     chains: Sequence[tuple[str, str]],
     seed: int = 0,
+    records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
 ) -> tuple[PipelineRunResult, PipelineContext]:
     """Stream-sample every requested chain and stage the JSONL files."""
-    pipeline = build_dump_sample_pipeline(month=month, chains=chains, seed=seed)
+    pipeline = build_dump_sample_pipeline(
+        month=month, chains=chains, seed=seed, records_cap=records_cap
+    )
     return pipeline.run(), pipeline.context
 
 
@@ -113,8 +123,14 @@ def run_dump_bucket_pipeline(
     max_rounds: int = 10_000,
     preprocess: bool = True,
     train: bool = True,
+    plateau_patience: int = 0,
 ) -> DumpBucketResult:
-    """Load one already sampled bucket, preprocess it, and train until the queue is empty."""
+    """Load one already sampled bucket, preprocess it, and train until the queue is empty.
+
+    The bucket's data is deleted after training has used all of it, or stopped
+    on a validation plateau. It stays
+    when a step fails or ``max_rounds`` stops training early.
+    """
     if games == 0:
         logger.info("Dump sample speed=%s bucket=%s games=0", speed, bucket)
         return DumpBucketResult(
@@ -146,7 +162,7 @@ def run_dump_bucket_pipeline(
             bucket,
             account.account_id,
         )
-        run_preprocessing_pipeline(
+        preprocessed = run_preprocessing_pipeline(
             f"dump:{speed}:{bucket}",
             account,
             raw_games_class=DumpRawGame,
@@ -155,7 +171,13 @@ def run_dump_bucket_pipeline(
             characteristics_class=DumpMoveCharacteristics,
             splits_class=DumpGameSplitAssignment,
             accounts_class=DumpAccount,
+            bulk_eval=True,
         )
+        if preprocessed.result != PipelineResult.SUCCESS:
+            raise RuntimeError(
+                f"dump preprocessing failed for {speed} {bucket}: "
+                f"{', '.join(preprocessed.error_messages)}"
+            )
     rounds = 0
     model = None
     if train:
@@ -164,8 +186,9 @@ def run_dump_bucket_pipeline(
             bucket=bucket,
             account_id=account.account_id,
             artifact_dir=output_dir / speed / bucket,
+            plateau_patience=plateau_patience,
         )
-        rounds = _train_until_empty(scheme, max_rounds=max_rounds)
+        rounds, drained = _train_until_empty(scheme, max_rounds=max_rounds)
         model = DumpBucketBaseline.fetch_latest(db_client, speed=speed, bucket=bucket)
         logger.info(
             "Dump training speed=%s bucket=%s rounds=%s version=%s",
@@ -174,6 +197,15 @@ def run_dump_bucket_pipeline(
             rounds,
             None if model is None else model.version,
         )
+        if drained:
+            cleanup_dump_bucket(db_client, account.account_id)
+        else:
+            logger.warning(
+                "Dump training stopped at max_rounds=%s; keeping data speed=%s bucket=%s",
+                max_rounds,
+                speed,
+                bucket,
+            )
     return DumpBucketResult(
         speed=speed,
         bucket=bucket,
@@ -184,10 +216,11 @@ def run_dump_bucket_pipeline(
     )
 
 
-def _train_until_empty(scheme: DumpBaselineTraining, *, max_rounds: int) -> int:
+def _train_until_empty(scheme: DumpBaselineTraining, *, max_rounds: int) -> tuple[int, bool]:
+    """Return the rounds run and whether the queue is empty."""
     rounds = 0
     db_client = get_db_client()
-    while rounds < max_rounds:
+    while True:
         pending = scheme.count_pending(db_client)
         if pending < scheme.min_new_moves:
             logger.info(
@@ -195,23 +228,38 @@ def _train_until_empty(scheme: DumpBaselineTraining, *, max_rounds: int) -> int:
                 scheme.pipeline_name,
                 rounds,
             )
-            break
+            return rounds, True
+        if rounds >= max_rounds:
+            return rounds, False
         logger.info(
             "Dump training round start pipeline=%s round=%s pending=%s",
             scheme.pipeline_name,
             rounds + 1,
             pending,
         )
-        run_training_scheme_pipeline(
+        scheme.plan_round(db_client, round_index=rounds, pending=pending)
+        trained = run_training_scheme_pipeline(
             scheme,
             promote=False,
             account_id=scheme.account_id,
             lock_timeout_hours=_DUMP_LOCK_HOURS,
         )
+        if trained.result != PipelineResult.SUCCESS:
+            raise RuntimeError(
+                f"dump training failed for {scheme.pipeline_name}: "
+                f"{', '.join(trained.error_messages)}"
+            )
         rounds += 1
         remaining = scheme.count_pending(db_client)
         if remaining >= pending:
             raise RuntimeError(
                 f"dump training made no progress for {scheme.pipeline_name}: pending={remaining}"
             )
-    return rounds
+        if scheme.finished_early():
+            logger.info(
+                "Dump training stopped on a plateau pipeline=%s rounds=%s pending=%s",
+                scheme.pipeline_name,
+                rounds,
+                remaining,
+            )
+            return rounds, True

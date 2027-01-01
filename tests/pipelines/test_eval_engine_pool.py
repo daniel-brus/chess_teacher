@@ -258,9 +258,18 @@ def test_remote_eval_sends_every_job_in_order(local_service, monkeypatch) -> Non
     monkeypatch.setattr(service, "_remote_eval_enabled", lambda: True)
     monkeypatch.setattr(client_module, "EngineWorkerClient", _Up)
     monkeypatch.setattr(client_module, "EVAL_CHUNK_START", 4)
+    logged: list[str] = []
+    monkeypatch.setattr(service.logger, "info", lambda msg, *args: logged.append(msg % args))
     fens = _fens(14)
     assert len(svc.evaluate_many([FenEvalRequest(fen) for fen in fens])) == 14
     assert [len(chunk) for chunk in sent] == [4, 8, 2]
+    progress = [line.split(" duration_s=") for line in logged if "Remote eval progress" in line]
+    assert [head for head, _ in progress] == [
+        "Remote eval progress 4/14 positions chunk=4",
+        "Remote eval progress 12/14 positions chunk=8",
+        "Remote eval progress 14/14 positions chunk=2",
+    ]
+    assert progress[0][1].endswith("next_chunk=8")
     assert [fen for chunk in sent for fen in chunk] == fens
     assert not fleet.engines
 
@@ -291,3 +300,20 @@ def test_eval_worker_reuses_its_pool(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(fleet.engines) == started
     eval_worker.close_eval_worker()
     assert not fleet.running
+
+
+def test_bulk_lane_marks_remote_evals_only_inside_the_context(local_service, monkeypatch) -> None:
+    svc, _fleet = local_service
+    sent: list[object] = []
+
+    class _Up:
+        def run(self, op: str, payload: dict) -> Any:
+            sent.append(payload.get("bulk"))
+            return {"engine": payload["engine"], "results": []}
+
+    monkeypatch.setattr(service, "_remote_eval_enabled", lambda: True)
+    monkeypatch.setattr(client_module, "EngineWorkerClient", _Up)
+    with service.bulk_eval_lane():
+        svc.evaluate_many([FenEvalRequest(_fens(1)[0])])
+    svc.evaluate_many([FenEvalRequest(_fens(1)[0])])
+    assert sent == [True, None]

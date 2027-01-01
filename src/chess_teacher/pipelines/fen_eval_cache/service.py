@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -31,13 +32,14 @@ from chess_teacher.utils.logging import get_logger
 logger = get_logger()
 
 DEFAULT_ENGINE_NAME = STOCKFISH_ENGINE_NAME
-DEFAULT_EVAL_DEPTH = 12
-DEFAULT_CANDIDATE_NODES = 50_000
+DEFAULT_EVAL_DEPTH = 10
+DEFAULT_CANDIDATE_NODES = 25_000
 DEFAULT_MAX_PLY = 32
 DEFAULT_CAPACITY = 10_000
 _UNSET = object()
 _service: PositionEvalService | object | None = _UNSET
 _service_lock = threading.Lock()
+_bulk_lane = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -310,10 +312,11 @@ class PositionEvalService:
             chunk, payload = _remote_chunk(jobs[start : start + limit], EVAL_CHUNK_MAX_BYTES)
             start += len(chunk)
             began = time.monotonic()
+            body: dict[str, Any] = {"jobs": payload, "engine": self.engine_name}
+            if _bulk_lane:
+                body["bulk"] = True
             try:
-                result = client.run(
-                    "evaluate_positions", {"jobs": payload, "engine": self.engine_name}
-                )
+                result = client.run("evaluate_positions", body)
             except EngineWorkerUnreachableError:
                 logger.warning(
                     "Engine worker unreachable; evaluating %s positions locally",
@@ -323,10 +326,11 @@ class PositionEvalService:
                 continue
             except EngineWorkerError:
                 raise
+            elapsed_s = time.monotonic() - began
             self._remote_chunk = _next_remote_chunk(
                 limit,
                 len(chunk),
-                time.monotonic() - began,
+                elapsed_s,
                 target_s=EVAL_CHUNK_TARGET_S,
                 low=EVAL_CHUNK_START,
                 high=EVAL_CHUNK,
@@ -348,6 +352,14 @@ class PositionEvalService:
                     candidate_nodes=int(item["candidate_nodes"]),
                     engine=self.engine_name,
                 )
+            logger.info(
+                "Remote eval progress %s/%s positions chunk=%s duration_s=%.1f next_chunk=%s",
+                start,
+                len(jobs),
+                len(chunk),
+                elapsed_s,
+                self._remote_chunk,
+            )
         return out
 
     def _compute_jobs_local(
@@ -635,6 +647,17 @@ def close_position_eval_engines() -> None:
         service = _service
     if isinstance(service, PositionEvalService):
         service.close()
+
+
+@contextmanager
+def bulk_eval_lane() -> Iterator[None]:
+    """Send this process's remote evals to the worker's separate bulk lane."""
+    global _bulk_lane
+    previous, _bulk_lane = _bulk_lane, True
+    try:
+        yield
+    finally:
+        _bulk_lane = previous
 
 
 def reset_position_eval_service_for_tests(service: PositionEvalService | None = None) -> None:

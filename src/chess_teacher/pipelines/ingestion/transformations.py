@@ -90,7 +90,7 @@ class ExtractFileMetadataTransformation(DataFrameTransformation):
     Expected layout:
         .../{ingested|failed|processed}/{account_id}/{YYYY}/{MM}/{DD}/{platform}_{batch_id}.jsonl
 
-    Retry, reprocess, and full_reload modes load from ``failed`` and ``processed``.
+    Retry and reprocess modes load from ``failed`` and ``processed``.
     """
 
     SOURCE_FILE_COLUMN = "_source_file"

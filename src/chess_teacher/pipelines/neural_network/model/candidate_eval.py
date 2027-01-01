@@ -59,12 +59,14 @@ from chess_teacher.utils.logging import get_logger
 
 logger = get_logger()
 
-# Fallback engine depth when calling without a node budget (rarely used).
-CANDIDATE_STOCKFISH_DEPTH = 12
+# Depth of the scalar search that precedes the MultiPV search. Keep in step
+# with DEFAULT_EVAL_DEPTH in fen_eval_cache.service.
+CANDIDATE_STOCKFISH_DEPTH = 10
 # Default MultiPV node budget for train / backfill. Tune for speed vs noise.
-CANDIDATE_STOCKFISH_NODES = 50_000
-# Live Play uses a much smaller budget - 50k MultiPV over ~20-40 legals is minutes/move.
-# Override with env BASELINE_LIVE_CANDIDATE_NODES. Train/backfill stay at 50k.
+# Keep in step with DEFAULT_CANDIDATE_NODES in fen_eval_cache.service.
+CANDIDATE_STOCKFISH_NODES = 25_000
+# Live Play uses a much smaller budget to keep moves responsive.
+# Override with env BASELINE_LIVE_CANDIDATE_NODES. Train/backfill stay at 25k.
 LIVE_CANDIDATE_STOCKFISH_NODES = 1_000
 CANDIDATE_SEARCH_METHOD = "multipv_nodes"
 

@@ -46,15 +46,18 @@ def remote_fit(
     parent_uri: str | None = None,
     epochs: int | None = None,
     batch_size: int | None = None,
+    learning_rate: float | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """Fit on the laptop. Returns the downloaded model path and metrics."""
     batch, contract_fields = _encode_batch(client, datums)
     parent = _weight_bytes(storage, weights_uri=parent_uri, weights_path=parent_weights)
-    fit_fields = dict(contract_fields)
+    fit_fields: dict[str, Any] = dict(contract_fields)
     if epochs is not None:
         fit_fields["epochs"] = epochs
     if batch_size is not None:
         fit_fields["batch_size"] = batch_size
+    if learning_rate is not None:
+        fit_fields["learning_rate"] = learning_rate
     if _direct_inputs(client):
         inputs = {"batch": batch}
         if parent is not None:

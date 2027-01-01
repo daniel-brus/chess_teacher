@@ -62,7 +62,6 @@ def test_load_ingested_merge_strategy_matches_mode(mode: PipelineMode) -> None:
         (PipelineMode.INCREMENTAL, ("ingested",)),
         (PipelineMode.RETRY, ("ingested", "failed")),
         (PipelineMode.REPROCESS, ("ingested", "failed", "processed")),
-        (PipelineMode.FULL_RELOAD, ("ingested", "failed", "processed")),
     ],
 )
 def test_list_source_keys_scans_mode_folders(
@@ -100,19 +99,6 @@ def test_list_source_keys_scans_mode_folders(
     assert tuple(p.split("/", 1)[0] for p in listed_prefixes) == expected_folders
     assert keys == [_key(folder) for folder in expected_folders]
     assert ingestion_load_source_folders(mode) == expected_folders
-
-
-def test_full_reload_sets_match_condition(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        Account,
-        "fetch_from_db",
-        classmethod(lambda cls, db, id: _account()),
-    )
-    step = LoadIngestedFilesToDB(mode=PipelineMode.FULL_RELOAD, storage=MagicMock())
-    step._resolve_storage_paths(MagicMock(), PipelineContext(account_id=_ACCOUNT_ID))
-    assert step.match_condition is not None
-    assert _ACCOUNT_ID in step.match_condition
-    assert step.merge_strategy == MergeStrategy.full_sync()
 
 
 def test_incremental_does_not_set_match_condition(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -156,7 +142,7 @@ def test_list_source_keys_dedupes_identical_key_across_folders() -> None:
 def test_list_source_keys_empty_folders() -> None:
     storage = MagicMock()
     storage.list_keys.return_value = []
-    step = LoadIngestedFilesToDB(mode=PipelineMode.FULL_RELOAD, storage=storage)
+    step = LoadIngestedFilesToDB(mode=PipelineMode.REPROCESS, storage=storage)
     step._account = _account()
     step._ingested_prefix = f"ingested/{_ACCOUNT_ID}"
     step._failed_prefix = f"failed/{_ACCOUNT_ID}"

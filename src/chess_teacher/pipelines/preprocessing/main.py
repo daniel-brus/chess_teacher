@@ -29,6 +29,7 @@ def run_preprocessing_pipeline(
     characteristics_class: type[MoveCharacteristics] = MoveCharacteristics,
     splits_class: type[GameSplitAssignment] = GameSplitAssignment,
     accounts_class: type[Account] = Account,
+    bulk_eval: bool = False,
 ) -> PipelineRunResult:
     """Build an account-scoped preprocessing pipeline and run it.
 
@@ -59,6 +60,7 @@ def run_preprocessing_pipeline(
                 mode=mode,
                 moves_class=moves_class,
                 characteristics_class=characteristics_class,
+                bulk_eval=bulk_eval,
             ),
             AssignGameSplitsStep(
                 games_class=games_class,

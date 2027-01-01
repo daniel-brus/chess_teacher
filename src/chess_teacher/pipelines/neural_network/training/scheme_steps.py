@@ -21,6 +21,7 @@ from chess_teacher.pipelines.neural_network.training.training_scheme import (
     TrainingScheme,
 )
 from chess_teacher.pipelines.neural_network.training.training_slot import (
+    LOW_PRIORITY_WAIT_LIMIT,
     TRAINING_SLOT_MEMORY_WAIT_LIMIT,
     TRAINING_SLOT_POLL_SECONDS,
     TRAINING_SLOT_WAIT_LIMIT,
@@ -88,7 +89,7 @@ class WaitForTrainingSlotStep(PipelineStep):
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
         poll_seconds: float = TRAINING_SLOT_POLL_SECONDS,
-        wait_seconds: float = TRAINING_SLOT_WAIT_LIMIT.total_seconds(),
+        wait_seconds: float | None = None,
         memory_wait_seconds: float = TRAINING_SLOT_MEMORY_WAIT_LIMIT.total_seconds(),
     ) -> None:
         super().__init__(name="WaitForTrainingSlot", max_retries=0)
@@ -98,6 +99,10 @@ class WaitForTrainingSlotStep(PipelineStep):
         self._sleep = sleep
         self._monotonic = monotonic
         self._poll_seconds = poll_seconds
+        self._low_priority = bool(getattr(scheme, "low_priority", False))
+        if wait_seconds is None:
+            limit = LOW_PRIORITY_WAIT_LIMIT if self._low_priority else TRAINING_SLOT_WAIT_LIMIT
+            wait_seconds = limit.total_seconds()
         self._wait_seconds = wait_seconds
         self._memory_wait_seconds = memory_wait_seconds
 
@@ -130,7 +135,7 @@ class WaitForTrainingSlotStep(PipelineStep):
                     "Training slot deferred: MemAvailable is below the training minimum. run_id=%s",
                     run_id,
                 )
-            elif slot.try_acquire(run_id, now=get_current_datetime()):
+            elif self._try_acquire(slot, run_id):
                 if self._memory_available():
                     logger.info("Training slot acquired run_id=%s", run_id)
                     return
@@ -185,6 +190,11 @@ class WaitForTrainingSlotStep(PipelineStep):
             self._sleep(delay)
             if memory_blocked:
                 memory_waited += delay
+
+    def _try_acquire(self, slot: DbTrainingSlot, run_id: str) -> bool:
+        if self._low_priority:
+            return slot.try_acquire(run_id, now=get_current_datetime(), low_priority=True)
+        return slot.try_acquire(run_id, now=get_current_datetime())
 
 
 class ReleaseTrainingSlotStep(PipelineStep):
@@ -284,6 +294,7 @@ class TrainModelStep(PipelineStep):
         process: StepProcess | None = None,
         epochs: int | None = None,
         batch_size: int | None = None,
+        learning_rate: float | None = None,
     ) -> None:
         # A fit that fails for memory is not retried in this process: the datums
         # are released while the child runs, and a second attempt would reload
@@ -293,6 +304,7 @@ class TrainModelStep(PipelineStep):
         super().__init__(name="TrainModel", process=process, max_retries=0)
         self.epochs = epochs
         self.batch_size = batch_size
+        self.learning_rate = learning_rate
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         del db_client
@@ -304,6 +316,7 @@ class TrainModelStep(PipelineStep):
             context.extras[SKIP_KEY] = True
             return
 
+        extra = {} if self.learning_rate is None else {"learning_rate": self.learning_rate}
         parent: ModelHandle | None = context.extras.get("parent")
         parent_uri = (
             parent.weights_uri
@@ -335,6 +348,7 @@ class TrainModelStep(PipelineStep):
                 parent_uri=parent_uri,
                 epochs=self.epochs,
                 batch_size=self.batch_size,
+                **extra,
             )
             del datums
             gc.collect()
@@ -359,6 +373,7 @@ class TrainModelStep(PipelineStep):
             weights_path=weights_path,
             epochs=self.epochs,
             batch_size=self.batch_size,
+            **extra,
         )
         context.extras.pop("train_datums", None)
         del datums
@@ -395,8 +410,9 @@ class PrepareEvaluationStep(PipelineStep):
 class ScoreEvaluationStep(PipelineStep):
     """Score the new file and the served model inside this step's child process."""
 
-    def __init__(self, *, process: StepProcess | None = None) -> None:
+    def __init__(self, *, process: StepProcess | None = None, score_parent: bool = True) -> None:
         super().__init__(name="ScoreEvaluation", process=process)
+        self.score_parent = score_parent
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
         del db_client
@@ -419,7 +435,7 @@ class ScoreEvaluationStep(PipelineStep):
         parent: ModelHandle | None = context.extras.get("parent")
         parent_uri = (
             parent.weights_uri
-            if parent is not None and parent.compatible and parent.weights_uri
+            if self.score_parent and parent is not None and parent.compatible and parent.weights_uri
             else None
         )
         if parent_uri and not engine_worker_enabled():
@@ -459,7 +475,8 @@ class ScoreEvaluationStep(PipelineStep):
             context.extras["parent_eval"] = scored["parent_eval"]
         if context.extras["parent_eval"] is None:
             logger.info(
-                "ScoreEvaluation candidate only (cold start). n_eval=%s",
+                "ScoreEvaluation candidate only. top1=%s n_eval=%s",
+                context.extras["candidate_eval"].top1_overall,
                 context.extras["candidate_eval"].n_eval,
             )
             return
@@ -793,9 +810,13 @@ def build_training_scheme_steps(
             process=tensorflow,
             epochs=getattr(scheme, "epochs", None),
             batch_size=getattr(scheme, "batch_size", None),
+            learning_rate=getattr(scheme, "learning_rate", None),
         ),
         PrepareEvaluationStep(scheme),
-        ScoreEvaluationStep(process=tensorflow),
+        ScoreEvaluationStep(
+            process=tensorflow,
+            score_parent=bool(getattr(scheme, "score_parent", True)),
+        ),
     ]
     if promote and scheme.considers_parent_baseline:
         steps.append(ScoreParentBaselineStep(scheme, process=tensorflow))

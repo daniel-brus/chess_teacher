@@ -17,6 +17,7 @@ from chess_teacher.pipelines.baseline_dump.ingest import (
     lichess_record_from_sample,
 )
 from chess_teacher.pipelines.baseline_dump.lichess_dump_sample import (
+    DEFAULT_RECORDS_PER_BUCKET_CAP,
     default_sample_workers,
     sample_lichess_chains,
 )
@@ -291,12 +292,14 @@ class StreamSampleDumpStep(PipelineStep):
         month: str,
         chains: Sequence[tuple[str, str]],
         seed: int = 0,
+        records_cap: int = DEFAULT_RECORDS_PER_BUCKET_CAP,
         storage: ObjectStorage | None = None,
     ) -> None:
         super().__init__(name="StreamSampleDump")
         self.month = month
         self.chains = tuple(chains)
         self.seed = seed
+        self.records_cap = records_cap
         self._storage = storage
 
     def run(self, db_client: DatabaseClient, context: PipelineContext) -> None:
@@ -318,6 +321,7 @@ class StreamSampleDumpStep(PipelineStep):
                     convert_lichess_rating(rating, game_speed)
                 ),
                 seed=self.seed,
+                records_cap=self.records_cap,
                 source_name=source_name,
                 workers=default_sample_workers(),
             )
